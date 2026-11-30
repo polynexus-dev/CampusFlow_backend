@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import path, include
 from tenants.views import InvoiceListAPIView, InvoiceUploadReceiptAPIView
 from campusflow_app.views.department import DepartmentView, DepartmentDetailView
 from campusflow_app.views.users import (
@@ -120,25 +120,8 @@ from campusflow_app.views.analytics import (
     OverviewKPIView, AttendanceTrendsView, DepartmentPerformanceView,
     LeaveAnalyticsView, PayrollSummaryView, AtRiskStudentsView
 )
-from campusflow_app.views.bus_tracking import (
-    BusRouteListCreateView, BusRouteDetailView,
-    BusRouteQRView, BusRouteRegenQRView,
-    BusLiveLocationsView, BusTrailView,
-    BusSubscriptionListCreateView, BusSubscriptionDetailView,
-    BusStopFareListCreateView, BusStopFareDetailView,
-    BusBoardingScanView, BusAttendanceListView,
-    BusDriverDashboardView, BusSummaryStatsView,
-    BusTripStartView, BusTripEndView, BusDriverTripStatsView,
-    BusConductorScanStudentView, BusTripSummaryView, StudentIDQRView,
-)
 from campusflow_app.views.notifications import (
     NotificationListView, NotificationMarkReadView, NotificationUnreadCountView,
-)
-from campusflow_app.views.fees import (
-    FeeCategoryViewSet, FeeStructureViewSet, StudentFeeInvoiceViewSet,
-    BulkGenerateInvoicesView, RecordFeePaymentView, FeePaymentListView,
-    FeeDashboardView,
-    FeeStudentLookupView, StudentDuesView, CollectDuesView, FeeCounterListView,
 )
 from campusflow_app.views.payments import (
     CreatePaymentOrderView, VerifyPaymentView, RazorpayWebhookView
@@ -165,7 +148,6 @@ from campusflow_app.views.clearance import (
     ClearanceRequestPdfView, ClearanceRequestSubmitView, ClearanceRequestReceiveView,
     ClearanceSubmissionsView, ClearanceVerifyView,
 )
-from campusflow_app.views.hostel import HostelViewSet, HostelRoomViewSet, HostelAllocationViewSet
 from campusflow_app.views.tpo import RecruitmentDriveViewSet, PlacementApplicationViewSet
 from campusflow_app.views.apprenticeship import (
     ApprenticeshipContractViewSet, StipendClaimCreateView, StipendClaimListView, StipendClaimActionView,
@@ -544,30 +526,8 @@ urlpatterns = [
     path('exams/<int:pk>/paper/questions/<int:exam_question_id>/', ExamQuestionDetailView.as_view(), name='exam-paper-question-detail'),
     path('exams/<int:pk>/paper/finalize/', FinalizePaperView.as_view(), name='exam-paper-finalize'),
 
-    # ── Bus Tracking ─────────────────────────────────────────────────
-    # Admin: route management
-    path('bus/routes/', BusRouteListCreateView.as_view(), name='bus-route-list'),
-    path('bus/routes/<int:pk>/', BusRouteDetailView.as_view(), name='bus-route-detail'),
-    path('bus/routes/<int:pk>/qr/', BusRouteQRView.as_view(), name='bus-route-qr'),
-    path('bus/routes/<int:pk>/regen-qr/', BusRouteRegenQRView.as_view(), name='bus-route-regen-qr'),
-    # Accountant / Admin: stop fare rates
-    path('bus/stop-fares/', BusStopFareListCreateView.as_view(), name='bus-stop-fare-list'),
-    path('bus/stop-fares/<int:pk>/', BusStopFareDetailView.as_view(), name='bus-stop-fare-detail'),
-    # Accountant / Admin: subscription management
-    path('bus/subscriptions/', BusSubscriptionListCreateView.as_view(), name='bus-subscription-list'),
-    path('bus/subscriptions/<int:pk>/', BusSubscriptionDetailView.as_view(), name='bus-subscription-detail'),
-    # Admin: live tracking & trail
-    path('bus/live/', BusLiveLocationsView.as_view(), name='bus-live-locations'),
-    path('bus/trail/<int:driver_id>/', BusTrailView.as_view(), name='bus-trail'),
-    # Admin: attendance log
-    path('bus/attendance/', BusAttendanceListView.as_view(), name='bus-attendance-list'),
-    # Student: board the bus (QR scan)
-    path('bus/scan/', BusBoardingScanView.as_view(), name='bus-boarding-scan'),
-    path('bus/summary-stats/', BusSummaryStatsView.as_view(), name='bus-summary-stats'),
-    # Conductor: scan a student's ID card (board/alight)
-    path('bus/conductor/scan-student/', BusConductorScanStudentView.as_view(), name='bus-conductor-scan-student'),
-    path('bus/driver/trip/<int:pk>/summary/', BusTripSummaryView.as_view(), name='bus-trip-summary'),
-    path('bus/student/<int:pk>/id-card-qr/', StudentIDQRView.as_view(), name='bus-student-id-qr'),
+    # ── Bus Tracking (delegated to standalone `bus` app) ────────────────
+    path('', include('bus.urls')),
 
     # ── Notifications ────────────────────────────────────────────────
     path('notifications/', NotificationListView.as_view(), name='notification-list'),
@@ -575,31 +535,13 @@ urlpatterns = [
     path('notifications/unread-count/', NotificationUnreadCountView.as_view(), name='notification-unread-count'),
 
 
-    # ── Fees & Accounts ──────────────────────────────────────────────
-    path('fees/categories/', FeeCategoryViewSet.as_view({'get': 'list', 'post': 'create'}), name='fee-category-list'),
-    path('fees/categories/<int:pk>/', FeeCategoryViewSet.as_view({'get': 'retrieve', 'put': 'update', 'delete': 'destroy'}), name='fee-category-detail'),
-    path('fees/structures/', FeeStructureViewSet.as_view({'get': 'list', 'post': 'create'}), name='fee-structure-list'),
-    path('fees/structures/<int:pk>/', FeeStructureViewSet.as_view({'get': 'retrieve', 'put': 'update', 'delete': 'destroy'}), name='fee-structure-detail'),
-    path('fees/invoices/', StudentFeeInvoiceViewSet.as_view({'get': 'list', 'post': 'create'}), name='student-fee-invoice-list'),
-    path('fees/invoices/<int:pk>/', StudentFeeInvoiceViewSet.as_view({'get': 'retrieve', 'put': 'update', 'delete': 'destroy'}), name='student-fee-invoice-detail'),
-    path('fees/invoices/bulk-generate/', BulkGenerateInvoicesView.as_view(), name='fee-invoice-bulk-generate'),
-    path('fees/invoices/<int:invoice_id>/pay/', RecordFeePaymentView.as_view(), name='fee-invoice-pay'),
-    path('fees/payments/', FeePaymentListView.as_view(), name='fee-payment-list'),
-    path('fees/students/', FeeStudentLookupView.as_view(), name='fee-student-lookup'),
-    path('fees/students/<int:user_id>/dues/', StudentDuesView.as_view(), name='fee-student-dues'),
-    path('fees/collect-dues/', CollectDuesView.as_view(), name='fee-collect-dues'),
-    path('fees/counters/', FeeCounterListView.as_view(), name='fee-counter-list'),
-    path('fees/dashboard/', FeeDashboardView.as_view(), name='fee-dashboard'),
+    # ── Fees & Accounts (delegated to standalone `fees` app) ──────────
+    path('', include('fees.urls')),
 
     # ── Online Payments (Gateway) ───────────────────────────────────
     path('payments/orders/', CreatePaymentOrderView.as_view(), name='payment-create-order'),
     path('payments/verify/', VerifyPaymentView.as_view(), name='payment-verify'),
     path('payments/webhook/razorpay/', RazorpayWebhookView.as_view(), name='payment-webhook-razorpay'),
-    # Conductor/Driver dashboard
-    path('bus/driver/dashboard/', BusDriverDashboardView.as_view(), name='bus-driver-dashboard'),
-    path('bus/driver/trip/start/', BusTripStartView.as_view(), name='bus-trip-start'),
-    path('bus/driver/trip/end/', BusTripEndView.as_view(), name='bus-trip-end'),
-    path('bus/driver/trip-stats/', BusDriverTripStatsView.as_view(), name='bus-trip-stats'),
 
     # ── Module Subscriptions & Permissions ───────────────────────────
     path('tenant/subscriptions/<int:tenant_id>/', TenantSubscriptionView.as_view(), name='tenant-subscription'),
@@ -644,13 +586,8 @@ urlpatterns = [
     path('clearance/me/certificate/', MyClearanceCertificateView.as_view(), name='clearance-my-certificate'),
 
     # ── Competitive PARITY Modules ──
-    # Hostel Management
-    path('hostels/', HostelViewSet.as_view({'get': 'list', 'post': 'create'}), name='hostel-list'),
-    path('hostels/<int:pk>/', HostelViewSet.as_view({'get': 'retrieve', 'put': 'update', 'patch': 'partial_update', 'delete': 'destroy'}), name='hostel-detail'),
-    path('hostel-rooms/', HostelRoomViewSet.as_view({'get': 'list', 'post': 'create'}), name='hostelroom-list'),
-    path('hostel-rooms/<int:pk>/', HostelRoomViewSet.as_view({'get': 'retrieve', 'put': 'update', 'patch': 'partial_update', 'delete': 'destroy'}), name='hostelroom-detail'),
-    path('hostel-allocations/', HostelAllocationViewSet.as_view({'get': 'list', 'post': 'create'}), name='hostelallocation-list'),
-    path('hostel-allocations/<int:pk>/', HostelAllocationViewSet.as_view({'get': 'retrieve', 'put': 'update', 'patch': 'partial_update', 'delete': 'destroy'}), name='hostelallocation-detail'),
+    # Hostel Management (delegated to standalone `hostel` app)
+    path('', include('hostel.urls')),
 
     # Training & Placement
     path('recruitment-drives/', RecruitmentDriveViewSet.as_view({'get': 'list', 'post': 'create'}), name='recruitmentdrive-list'),

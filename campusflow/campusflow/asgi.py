@@ -13,7 +13,7 @@ django_asgi_app = get_asgi_application()
 from channels.routing import ProtocolTypeRouter, URLRouter
 from channels.auth import AuthMiddlewareStack
 from django.urls import path
-from campusflow_app.consumers.bus_tracking import BusTrackingConsumer
+from bus.consumers import BusTrackingConsumer
 
 websocket_urlpatterns = [
     path("ws/bus-tracking/", BusTrackingConsumer.as_asgi()),

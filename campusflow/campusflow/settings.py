@@ -180,6 +180,9 @@ TENANT_APPS = [
     "rest_framework_simplejwt.token_blacklist",
     "drf_yasg",
     "campusflow_app",
+    "hostel",
+    "bus",
+    "fees",
 ]
 
 # INSTALLED_APPS is the union of SHARED + TENANT (no duplicates)
