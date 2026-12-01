@@ -30,6 +30,7 @@ class StudentProfile(models.Model):
     nationality = models.CharField(max_length=100, blank=True, null=True)
     religion = models.CharField(max_length=100, blank=True, null=True) # NEW
     category = models.CharField(max_length=50, blank=True, null=True) # NEW
+    caste_category = models.CharField(max_length=50, blank=True, null=True, help_text="e.g. Open, OBC, SC, ST, VJNT, EWS, SBC")
     disability_status = models.BooleanField(default=False, blank=True, null=True) # NEW
     disability_details = models.TextField(blank=True, null=True) # NEW
     emergency_contact_name = models.CharField(max_length=255, blank=True, null=True)
@@ -55,6 +56,7 @@ class StudentProfile(models.Model):
     # Academic Information
     admission_date = models.DateField(blank=True, null=True) # NEW
     admission_number = models.CharField(max_length=50, blank=True, null=True) # NEW
+    admission_type = models.CharField(max_length=100, blank=True, null=True, help_text="e.g. CAP, Management, TFWS, Lateral Entry, Institutional")
     program_enrolled_in = models.CharField(max_length=50,blank=True, null=True) # NEW - Assuming a 'Course' model
     batch_academic_year = models.CharField(max_length=50, blank=True, null=True) # NEW
     current_semester_year = models.CharField(max_length=50, blank=True, null=True) # NEW
@@ -261,6 +263,10 @@ class TeachingStaffProfile(models.Model):
     has_phd = models.BooleanField(
         default=False,
         help_text="Structured flag for the NIRF TLR 'faculty with PhD' metric — qualifications above is free text and isn't reliably queryable.",
+    )
+    is_face_registered = models.BooleanField(
+        default=False,
+        help_text="True once the faculty member has registered their face embeddings.",
     )
     specializations = models.TextField(blank=True, null=True, help_text="Subjects taught or areas of specialization")
     experience_years = models.PositiveIntegerField(blank=True, null=True)
@@ -591,6 +597,10 @@ class DepartmentHeadProfile(models.Model):
 
     staff_role = models.CharField(max_length=50, default='HOD', help_text="Specific role within the department head capacity")
     status = models.CharField(max_length=20, default='active')
+    is_face_registered = models.BooleanField(
+        default=False,
+        help_text="True once the department head has registered their face embeddings.",
+    )
 
     profile_picture = models.ImageField(upload_to='profile_pics/department_heads/', blank=True, null=True)
     # --- HOD specific fields (add any unique fields here) ---
@@ -630,3 +640,43 @@ class GuardianProfile(models.Model):
 
     def __str__(self):
         return f"Guardian: {self.user.username} ({self.guardian_id})"
+
+
+class CasteCategory(models.Model):
+    """
+    Admin-configurable caste / reservation categories for student registration dropdowns
+    (e.g. Open, OBC, SC, ST, VJNT, EWS, SBC).
+    """
+    name = models.CharField(max_length=100, unique=True)
+    code = models.CharField(max_length=50, blank=True, null=True)
+    description = models.TextField(blank=True, null=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Caste Category"
+        verbose_name_plural = "Caste Categories"
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class AdmissionType(models.Model):
+    """
+    Admin-configurable admission types for student registration dropdowns
+    (e.g. CAP, Management, TFWS, Lateral Entry, Institutional).
+    """
+    name = models.CharField(max_length=100, unique=True)
+    code = models.CharField(max_length=50, blank=True, null=True)
+    description = models.TextField(blank=True, null=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Admission Type"
+        verbose_name_plural = "Admission Types"
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name

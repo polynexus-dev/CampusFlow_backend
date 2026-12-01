@@ -12,7 +12,7 @@ from campusflow_app.views.users import (
     UserDataErasureView, UserWithdrawConsentView, UserGrantConsentView,
     StudentOnboardRequestOTPView, StudentOnboardVerifyPasswordView,
     ForgotPasswordRequestOTPView, ForgotPasswordVerifyOTPView, ForgotPasswordResetView,
-    RolesListView
+    RolesListView, CasteCategoryViewSet, AdmissionTypeViewSet
 )
 from campusflow_app.views.guardian_consent import (
     GuardianConsentApprovalView, GuardianConsentPageView, GuardianConsentResendView,
@@ -21,16 +21,16 @@ from campusflow_app.captcha import captcha_page
 from campusflow_app.views.location import LocationDetailView
 from campusflow_app.views.attendance import (
     AttendanceMarkView, AllAttendanceView,
-    LectureCheckinByCodeView, StudentAttendanceSummaryView,
+    LectureCheckinByCodeView, VerifyGeofenceView, StudentAttendanceSummaryView,
 )
 from campusflow_app.views.face_attendance import (
     FaceRegistrationView, LivenessChallengeView,
-    MarkAttendanceView, AttendanceHistoryView,
+    MarkAttendanceView, StaffMarkAttendanceView, AttendanceHistoryView,
     StudentRequestManualAttendanceView, StudentManualRequestStatusView
 )
 from campusflow_app.views.lecturer_attendance import (
     LecturerCheckInView, LecturerStartSessionView,
-    LecturerAttendanceStatusView, LecturerManualRequestsView,
+    LecturerAttendanceStatusView, LecturerWindowStatusView, LecturerManualRequestsView,
     LecturerApproveManualRequestView, LecturerConductedHistoryView,
     LecturerBulkApproveManualRequestsView, LecturerDeviceResetRequestsView,
     LecturerApproveDeviceResetRequestView
@@ -57,7 +57,7 @@ from campusflow_app.views.payroll import (
 )
 from campusflow_app.views.exam import ExamTypeListCreateView, ExamListCreateView, ExamDetailView
 from campusflow_app.views.course import CourseListCreateView, CourseDetailView
-from campusflow_app.views.schedule import ScheduleListView, TeacherTodayScheduleView
+from campusflow_app.views.schedule import ScheduleListView, ScheduleDetailView, TeacherTodayScheduleView
 from campusflow_app.views.timetable_generation import (
     GenerateTimetableView, TimetableGenerationRunViewSet,
     ApplyTimetableGenerationRunView, DiscardTimetableGenerationRunView,
@@ -136,18 +136,6 @@ from campusflow_app.views.certificates import (
 )
 from campusflow_app.views.rubrics import RubricViewSet, RubricAssessmentViewSet
 from campusflow_app.views.lms import MyOfferingsView, CourseModuleViewSet, LearningResourceViewSet
-from campusflow_app.views.clearance import (
-    ClearanceDeskViewSet, ClearanceSettingsView, ClearanceRequestViewSet,
-    ClearanceBulkGenerateView, FinalExitClearanceRequestView,
-    ClearanceItemClearView, ClearanceItemRejectView,
-    StudentClearanceStatusView, ClearanceCertificateView,
-    MyClearanceStatusView, MyClearanceCertificateView,
-    ClearanceFlowViewSet, ClearanceFlowLaunchView, ClearanceFlowProgressView, ClearanceFlowApplyView,
-    MyClearanceFlowsView, ClearanceInboxView, ClearanceInboxSummaryView,
-    ClearanceItemDetailView, ClearanceItemResubmitView, ClearanceApproverCandidatesView,
-    ClearanceRequestPdfView, ClearanceRequestSubmitView, ClearanceRequestReceiveView,
-    ClearanceSubmissionsView, ClearanceVerifyView,
-)
 from campusflow_app.views.tpo import RecruitmentDriveViewSet, PlacementApplicationViewSet
 from campusflow_app.views.apprenticeship import (
     ApprenticeshipContractViewSet, StipendClaimCreateView, StipendClaimListView, StipendClaimActionView,
@@ -180,6 +168,7 @@ from campusflow_app.views.result_correction import (
 )
 from campusflow_app.views.syllabus_coverage import (
     MyOfferingsForCoverageView, OfferingCoverageChecklistView, HODOfferingCoverageListView,
+    SyllabusTrackerTopicsView, SyllabusTrackerUpdateView,
 )
 from campusflow_app.views.compliance import (
     ComplianceCertificateTypeViewSet, ComplianceCertificateViewSet,
@@ -343,13 +332,18 @@ urlpatterns = [
     path('attendance/all/', AllAttendanceView.as_view(), name='all-attendance'),
     # POST manually mark a student's attendance (Faculty and above only)
     path('attendance/mark/', AttendanceMarkView.as_view(), name='attendance-mark'),
-    # POST mark attendance using random code and geofence
+    # POST verify lecture code + 10m geofence (returns short-lived verification token)
     path('attendance/lecture-checkin/', LectureCheckinByCodeView.as_view(), name='lecture-checkin-by-code'),
+    path('attendance/verify-code/', LectureCheckinByCodeView.as_view(), name='attendance-verify-code'),
+    # POST check if student GPS is within 10m lecture geofence
+    path('attendance/verify-geofence/', VerifyGeofenceView.as_view(), name='attendance-verify-geofence'),
 
     # ── Face Attendance ──
     path('register-face/', FaceRegistrationView.as_view(), name='register-face'),
+    path('staff/register-face/', FaceRegistrationView.as_view(), name='staff-register-face'),
     path('liveness-challenge/', LivenessChallengeView.as_view(), name='liveness-challenge'),
     path('mark-attendance/', MarkAttendanceView.as_view(), name='mark-attendance'),
+    path('staff/mark-attendance/', StaffMarkAttendanceView.as_view(), name='staff-mark-attendance'),
     path('attendance-history/', AttendanceHistoryView.as_view(), name='attendance-history'),
     path('student/attendance-summary/', StudentAttendanceSummaryView.as_view(), name='student-attendance-summary'),
     path('student/request-manual-attendance/', StudentRequestManualAttendanceView.as_view(), name='student-request-manual-attendance'),
@@ -359,6 +353,7 @@ urlpatterns = [
     path('lecturer/check-in/', LecturerCheckInView.as_view(), name='lecturer-check-in'),
     path('lecturer/start-attendance/', LecturerStartSessionView.as_view(), name='lecturer-start-attendance'),
     path('lecturer/status/', LecturerAttendanceStatusView.as_view(), name='lecturer-status'),
+    path('lecturer/window-status/', LecturerWindowStatusView.as_view(), name='lecturer-window-status'),
     path('lecturer/manual-requests/', LecturerManualRequestsView.as_view(), name='lecturer-manual-requests'),
     path('lecturer/approve-manual-request/', LecturerApproveManualRequestView.as_view(), name='lecturer-approve-manual-request'),
     path('lecturer/bulk-approve-manual-requests/', LecturerBulkApproveManualRequestsView.as_view(), name='lecturer-bulk-approve-manual-requests'),
@@ -428,6 +423,7 @@ urlpatterns = [
     path('courses/', CourseListCreateView.as_view(), name='course-list-create'),
     path('courses/<int:pk>/', CourseDetailView.as_view(), name='course-detail'),
     path('schedules/', ScheduleListView.as_view(), name='schedule-list'),
+    path('schedules/<int:pk>/', ScheduleDetailView.as_view(), name='schedule-detail'),
     path('schedule/today/', TeacherTodayScheduleView.as_view(), name='schedule-today'),
 
     # Timetable generation (OR-Tools CP-SAT)
@@ -554,36 +550,8 @@ urlpatterns = [
     path('user/allowed-modules/', MyAllowedModulesView.as_view(), name='user-allowed-modules'),
     path('userallowed-modules/', MyAllowedModulesView.as_view(), name='userallowed-modules'),
 
-    # ── Clearance (No-Dues) ──────────────────────────────────────────
-    path('clearance/desks/', ClearanceDeskViewSet.as_view({'get': 'list', 'post': 'create'}), name='clearance-desk-list'),
-    path('clearance/desks/<int:pk>/', ClearanceDeskViewSet.as_view({'get': 'retrieve', 'put': 'update', 'patch': 'partial_update', 'delete': 'destroy'}), name='clearance-desk-detail'),
-    path('clearance/settings/', ClearanceSettingsView.as_view(), name='clearance-settings'),
-    path('clearance/requests/', ClearanceRequestViewSet.as_view({'get': 'list'}), name='clearance-request-list'),
-    path('clearance/requests/<int:pk>/', ClearanceRequestViewSet.as_view({'get': 'retrieve'}), name='clearance-request-detail'),
-    path('clearance/requests/<int:pk>/pdf/', ClearanceRequestPdfView.as_view(), name='clearance-request-pdf'),
-    path('clearance/requests/<int:pk>/submit/', ClearanceRequestSubmitView.as_view(), name='clearance-request-submit'),
-    path('clearance/requests/<int:pk>/receive/', ClearanceRequestReceiveView.as_view(), name='clearance-request-receive'),
-    path('clearance/submissions/', ClearanceSubmissionsView.as_view(), name='clearance-submissions'),
-    path('clearance/verify/<str:schema>/<uuid:token>/', ClearanceVerifyView.as_view(), name='clearance-verify'),
-    path('clearance/requests/bulk-generate/', ClearanceBulkGenerateView.as_view(), name='clearance-bulk-generate'),
-    path('clearance/requests/final-exit/', FinalExitClearanceRequestView.as_view(), name='clearance-final-exit-request'),
-    path('clearance/flows/', ClearanceFlowViewSet.as_view({'get': 'list', 'post': 'create'}), name='clearance-flow-list'),
-    path('clearance/flows/<int:pk>/', ClearanceFlowViewSet.as_view({'get': 'retrieve', 'put': 'update', 'patch': 'partial_update', 'delete': 'destroy'}), name='clearance-flow-detail'),
-    path('clearance/flows/<int:pk>/launch/', ClearanceFlowLaunchView.as_view(), name='clearance-flow-launch'),
-    path('clearance/flows/<int:pk>/progress/', ClearanceFlowProgressView.as_view(), name='clearance-flow-progress'),
-    path('clearance/flows/<int:pk>/apply/', ClearanceFlowApplyView.as_view(), name='clearance-flow-apply'),
-    path('clearance/approver-candidates/', ClearanceApproverCandidatesView.as_view(), name='clearance-approver-candidates'),
-    path('clearance/inbox/', ClearanceInboxView.as_view(), name='clearance-inbox'),
-    path('clearance/inbox/summary/', ClearanceInboxSummaryView.as_view(), name='clearance-inbox-summary'),
-    path('clearance/items/<int:pk>/', ClearanceItemDetailView.as_view(), name='clearance-item-detail'),
-    path('clearance/items/<int:pk>/resubmit/', ClearanceItemResubmitView.as_view(), name='clearance-item-resubmit'),
-    path('clearance/me/flows/', MyClearanceFlowsView.as_view(), name='clearance-my-flows'),
-    path('clearance/items/<int:pk>/clear/', ClearanceItemClearView.as_view(), name='clearance-item-clear'),
-    path('clearance/items/<int:pk>/reject/', ClearanceItemRejectView.as_view(), name='clearance-item-reject'),
-    path('clearance/students/<int:pk>/status/', StudentClearanceStatusView.as_view(), name='clearance-student-status'),
-    path('clearance/students/<int:pk>/certificate/', ClearanceCertificateView.as_view(), name='clearance-student-certificate'),
-    path('clearance/me/status/', MyClearanceStatusView.as_view(), name='clearance-my-status'),
-    path('clearance/me/certificate/', MyClearanceCertificateView.as_view(), name='clearance-my-certificate'),
+    # ── Clearance (No-Dues) (delegated to standalone `clearance` app) ─
+    path('', include('clearance.urls')),
 
     # ── Competitive PARITY Modules ──
     # Hostel Management (delegated to standalone `hostel` app)
@@ -684,6 +652,8 @@ urlpatterns = [
     path('syllabus-coverage/my-offerings/', MyOfferingsForCoverageView.as_view(), name='syllabus-coverage-my-offerings'),
     path('syllabus-coverage/offerings/<int:offering_id>/', OfferingCoverageChecklistView.as_view(), name='syllabus-coverage-checklist'),
     path('syllabus-coverage/department-offerings/', HODOfferingCoverageListView.as_view(), name='syllabus-coverage-department'),
+    path('syllabus-tracker/', SyllabusTrackerTopicsView.as_view(), name='syllabus-tracker-topics'),
+    path('syllabus-tracker/update/', SyllabusTrackerUpdateView.as_view(), name='syllabus-tracker-update'),
 
     # ── Parent / Guardian Endpoints ──
     path('parent/children/', ParentChildrenListView.as_view(), name='parent-children-list'),
@@ -837,5 +807,11 @@ urlpatterns = [
     path('lms/resources/<int:pk>/', LearningResourceViewSet.as_view({'get': 'retrieve', 'put': 'update', 'patch': 'partial_update', 'delete': 'destroy'}), name='lms-resource-detail'),
     path('lms/resources/<int:pk>/view/', LearningResourceViewSet.as_view({'post': 'record_view'}), name='lms-resource-view'),
     path('lms/resources/<int:pk>/engagement/', LearningResourceViewSet.as_view({'get': 'engagement'}), name='lms-resource-engagement'),
+
+    # Student Registration Master Lists (Caste Categories & Admission Types)
+    path('caste-categories/', CasteCategoryViewSet.as_view({'get': 'list', 'post': 'create'}), name='caste-category-list'),
+    path('caste-categories/<int:pk>/', CasteCategoryViewSet.as_view({'get': 'retrieve', 'put': 'update', 'patch': 'partial_update', 'delete': 'destroy'}), name='caste-category-detail'),
+    path('admission-types/', AdmissionTypeViewSet.as_view({'get': 'list', 'post': 'create'}), name='admission-type-list'),
+    path('admission-types/<int:pk>/', AdmissionTypeViewSet.as_view({'get': 'retrieve', 'put': 'update', 'patch': 'partial_update', 'delete': 'destroy'}), name='admission-type-detail'),
 
 ]

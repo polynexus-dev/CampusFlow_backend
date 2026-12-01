@@ -14,9 +14,13 @@ LectureCheckinByCodeView (POST — mark attendance via Random Code):
   - Students mark their own attendance using a session-specific code.
 """
 
+import uuid
+
 from rest_framework import generics, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Q
 from campusflow_app.serializers import AttendanceSerializer
@@ -120,7 +124,44 @@ class AttendanceMarkView(APIView):
 
         # Build attendance lookup
         lecture = Lecture.objects.filter(id=lecture_id).first() if lecture_id else None
-        schedule = Schedule.objects.filter(id=schedule_id).first() if schedule_id else None
+        schedule = (
+            Schedule.objects.select_related('course__department', 'course_offering__section')
+            .filter(id=schedule_id)
+            .first()
+            if schedule_id else None
+        )
+
+        # Apply schedule_id filter to student_profiles (unless explicit filters override)
+        if schedule_id:
+            if not schedule:
+                student_profiles = student_profiles.none()
+            else:
+                if not dept_id and schedule.course and schedule.course.department_id:
+                    student_profiles = student_profiles.filter(department_id=schedule.course.department_id)
+                if not sec and schedule.course_offering and schedule.course_offering.section_id:
+                    section_obj = schedule.course_offering.section
+                    student_profiles = student_profiles.filter(
+                        Q(section_id=section_obj.id) | Q(section_division__iexact=section_obj.name[:10])
+                    )
+                if not sem:
+                    if schedule.semester:
+                        sched_sem = schedule.semester.strip()
+                        sched_num = "".join(filter(str.isdigit, sched_sem))
+                        q_sched_sem = Q(current_semester_year__icontains=sched_sem)
+                        if sched_num:
+                            q_sched_sem |= Q(current_semester_year__icontains=sched_num)
+                            if sched_num.isdigit():
+                                q_sched_sem |= Q(section__semester_number=int(sched_num))
+                        sem_filtered = student_profiles.filter(q_sched_sem)
+                        if sem_filtered.exists():
+                            student_profiles = sem_filtered
+                    elif schedule.course and schedule.course.semester_number:
+                        sem_filtered = student_profiles.filter(
+                            Q(section__semester_number=schedule.course.semester_number)
+                            | Q(current_semester_year__icontains=str(schedule.course.semester_number))
+                        )
+                        if sem_filtered.exists():
+                            student_profiles = sem_filtered
 
         user_ids = list(student_profiles.values_list('user_id', flat=True))
 
@@ -130,7 +171,16 @@ class AttendanceMarkView(APIView):
         elif lecture:
             att_qs = att_qs.filter(lecture=lecture)
         elif schedule:
-            att_qs = att_qs.filter(schedule=schedule, check_in_time__date=check_date)
+            sched_att_q = Q(schedule=schedule, check_in_time__date=check_date)
+            if schedule.classroom_id:
+                matching_lectures = Lecture.objects.filter(
+                    classroom_id=schedule.classroom_id,
+                    start_time__date=check_date,
+                    start_time__time=schedule.start_time,
+                    end_time__time=schedule.end_time,
+                )
+                sched_att_q |= Q(lecture__in=matching_lectures)
+            att_qs = att_qs.filter(sched_att_q)
         else:
             att_qs = att_qs.filter(check_in_time__date=check_date)
 
@@ -421,45 +471,106 @@ class LectureCheckinByCodeView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        # 3. Geofence validation
+        # Geofence validation (10m default)
         lecture_lat = lecture.latitude
         lecture_lon = lecture.longitude
-        
-        if not lecture_lat or not lecture_lon:
-             return Response({"detail": "This lecture does not have a geofence set by the faculty yet."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Default geofence radius to 50 meters
-        classroom = getattr(lecture, 'classroom', None)
-        main_entry = getattr(classroom, 'main_entry_location', None)
-        radius = main_entry.geofence_radius_meters if main_entry else 50
+        if lecture_lat is None or lecture_lon is None:
+            return Response({"detail": "This lecture does not have a geofence set by the faculty yet."}, status=status.HTTP_400_BAD_REQUEST)
+
+        radius = lecture.geofence_radius_m or 10
 
         distance = calculate_distance(
             float(check_in_lat), float(check_in_lon),
             float(lecture_lat), float(lecture_lon)
         )
 
-        is_geofence_valid = distance <= radius
-
-        if not is_geofence_valid:
+        if distance > radius:
             return Response(
                 {
                     "detail": f"Geofence validation failed. You are {distance:.2f}m away from the classroom center.",
                     "distance": round(distance, 2),
-                    "allowed_radius": radius
+                    "allowed_radius": radius,
                 },
-                status=status.HTTP_403_FORBIDDEN
+                status=status.HTTP_403_FORBIDDEN,
             )
 
-        # 4. Create attendance record
-        Attendance.objects.create(
-            user=request.user,
-            lecture=lecture,
-            device_id=device_id,
-            is_geofence_valid=True,
-            verification_method='face_geofence'
+        # 4. Issue short-lived verification token (attendance is finalized in Step 3: /mark-attendance/)
+        verification_token = uuid.uuid4().hex
+        cache_key = f"att_code_verified:{request.user.id}:{lecture.id}"
+        cache.set(
+            cache_key,
+            {
+                "token": verification_token,
+                "device_id": device_id,
+                "code": code,
+            },
+            timeout=300,
         )
 
-        return Response({"detail": "Attendance marked successfully!"}, status=status.HTTP_201_CREATED)
+        return Response(
+            {
+                "detail": "Code and geofence verified. Proceed to liveness & face verification.",
+                "verified": True,
+                "lecture_id": lecture.id,
+                "verification_token": verification_token,
+                "distance_meters": round(distance, 2),
+                "allowed_radius_meters": radius,
+                "expires_in_seconds": 300,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class VerifyGeofenceView(APIView):
+    """
+    POST /api/attendance/verify-geofence/
+    Checks whether a student's GPS coordinates are within the lecture's 10m geofence.
+    """
+    permission_classes = [IsAuthenticated, RequiresModule("attendance")]
+
+    def post(self, request):
+        lecture_id = request.data.get("lecture_id")
+        latitude = request.data.get("latitude")
+        longitude = request.data.get("longitude")
+
+        if not lecture_id or latitude is None or longitude is None:
+            return Response(
+                {"detail": "lecture_id, latitude, and longitude are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            lat = float(latitude)
+            lon = float(longitude)
+        except (TypeError, ValueError):
+            return Response(
+                {"detail": "latitude and longitude must be valid numbers."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        lecture = get_object_or_404(Lecture, id=lecture_id)
+
+        if lecture.latitude is None or lecture.longitude is None:
+            return Response(
+                {"detail": "This lecture does not have a geofence set by the faculty yet."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        allowed_radius = lecture.geofence_radius_m or 10
+        distance = calculate_distance(
+            lat, lon,
+            float(lecture.latitude), float(lecture.longitude),
+        )
+
+        return Response(
+            {
+                "in_geofence": distance <= allowed_radius,
+                "distance_meters": round(distance, 2),
+                "allowed_radius_meters": allowed_radius,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class StudentAttendanceSummaryView(APIView):

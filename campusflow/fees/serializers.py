@@ -34,37 +34,108 @@ class FeeStructureSerializer(drf_serializers.ModelSerializer):
     batch_name = drf_serializers.CharField(source="batch.name", read_only=True, default=None)
     academic_year_ref_name = drf_serializers.CharField(source="academic_year_ref.name", read_only=True, default=None)
     total_amount = drf_serializers.SerializerMethodField()
+    total_discount = drf_serializers.SerializerMethodField()
+    net_amount = drf_serializers.SerializerMethodField()
 
     class Meta:
         model = FeeStructure
         fields = [
             "id", "name", "department", "department_name",
             "batch_academic_year", "program_enrolled_in",
-            "current_semester_year", "items", "total_amount",
+            "current_semester_year", "caste_category", "admission_type",
+            "discount", "items", "total_amount", "total_discount", "net_amount",
             "program", "program_name", "batch", "batch_name",
             "semester_number", "academic_year_ref", "academic_year_ref_name",
             "created_at", "updated_at"
         ]
+        extra_kwargs = {
+            "caste_category": {"required": False, "allow_null": True, "allow_blank": True},
+            "admission_type": {"required": False, "allow_null": True, "allow_blank": True},
+            "discount": {"required": False, "allow_null": True},
+        }
 
     def get_total_amount(self, obj):
         return sum(item.amount for item in obj.items.all())
 
+    def get_total_discount(self, obj):
+        total = Decimal("0.00")
+        for entry in (obj.discount or []):
+            if isinstance(entry, dict):
+                raw_amt = entry.get("amount", entry.get("amt", entry.get("amunt", 0)))
+                try:
+                    total += Decimal(str(raw_amt or 0))
+                except Exception:
+                    pass
+        return total
+
+    def get_net_amount(self, obj):
+        net = self.get_total_amount(obj) - self.get_total_discount(obj)
+        return max(Decimal("0.00"), net)
+
+    def validate_discount(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise drf_serializers.ValidationError("discount must be a list of objects.")
+        normalized = []
+        for idx, item in enumerate(value):
+            if not isinstance(item, dict):
+                raise drf_serializers.ValidationError(f"discount[{idx}] must be an object with 'type' and 'amount'.")
+            disc_type = (item.get("type") or "").strip()
+            if not disc_type:
+                raise drf_serializers.ValidationError(f"discount[{idx}].type is required.")
+            raw_amt = item.get("amount", item.get("amt", item.get("amunt")))
+            if raw_amt is None:
+                raise drf_serializers.ValidationError(f"discount[{idx}].amount is required.")
+            try:
+                amt = float(raw_amt)
+            except (TypeError, ValueError):
+                raise drf_serializers.ValidationError(f"discount[{idx}].amount must be a valid number.")
+            if amt < 0:
+                raise drf_serializers.ValidationError(f"discount[{idx}].amount cannot be negative.")
+            normalized.append({"type": disc_type, "amount": amt})
+        return normalized
+
     def validate(self, attrs):
         request = self.context.get("request")
-        if request and "items" in request.data:
-            items_data = request.data.get("items") or []
-            seen_categories = set()
-            for item in items_data:
-                cat = item.get("category")
-                cat_id = cat.get("id") if isinstance(cat, dict) else cat
-                if cat_id is not None:
-                    if cat_id in seen_categories:
-                        cat_obj = FeeCategory.objects.filter(id=cat_id).first()
-                        cat_label = f" '{cat_obj.name}' (ID: {cat_id})" if cat_obj else f" (ID: {cat_id})"
-                        raise drf_serializers.ValidationError({
-                            "items": f"Duplicate fee category{cat_label} detected. Each fee category can only appear once per fee structure. Please combine amounts into a single item or remove duplicates."
-                        })
-                    seen_categories.add(cat_id)
+        items_total = Decimal("0.00")
+
+        if request:
+            if not attrs.get("admission_type") and request.data.get("admition_type"):
+                attrs["admission_type"] = request.data.get("admition_type")
+            if "items" in request.data:
+                items_data = request.data.get("items") or []
+                seen_categories = set()
+                for item in items_data:
+                    cat = item.get("category")
+                    cat_id = cat.get("id") if isinstance(cat, dict) else cat
+                    if cat_id is not None:
+                        if cat_id in seen_categories:
+                            cat_obj = FeeCategory.objects.filter(id=cat_id).first()
+                            cat_label = f" '{cat_obj.name}' (ID: {cat_id})" if cat_obj else f" (ID: {cat_id})"
+                            raise drf_serializers.ValidationError({
+                                "items": f"Duplicate fee category{cat_label} detected. Each fee category can only appear once per fee structure. Please combine amounts into a single item or remove duplicates."
+                            })
+                        seen_categories.add(cat_id)
+                    if item.get("amount") is not None:
+                        try:
+                            items_total += Decimal(str(item["amount"]))
+                        except Exception:
+                            raise drf_serializers.ValidationError({"items": "Each item amount must be a valid number."})
+            elif self.instance is not None:
+                items_total = sum((item.amount for item in self.instance.items.all()), Decimal("0.00"))
+        elif self.instance is not None:
+            items_total = sum((item.amount for item in self.instance.items.all()), Decimal("0.00"))
+
+        discounts = attrs["discount"] if "discount" in attrs else (self.instance.discount if self.instance else [])
+        discount_total = sum(
+            (Decimal(str(d.get("amount", d.get("amt", d.get("amunt", 0))) or 0)) for d in (discounts or []) if isinstance(d, dict)),
+            Decimal("0.00"),
+        )
+        if discount_total > items_total:
+            raise drf_serializers.ValidationError({
+                "discount": f"Total discount ({discount_total}) cannot exceed total fee amount ({items_total})."
+            })
         return attrs
 
     @transaction.atomic
@@ -102,6 +173,9 @@ class FeeStructureSerializer(drf_serializers.ModelSerializer):
         instance.batch = validated_data.get('batch', instance.batch)
         instance.semester_number = validated_data.get('semester_number', instance.semester_number)
         instance.academic_year_ref = validated_data.get('academic_year_ref', instance.academic_year_ref)
+        instance.caste_category = validated_data.get('caste_category', instance.caste_category)
+        instance.admission_type = validated_data.get('admission_type', instance.admission_type)
+        instance.discount = validated_data.get('discount', instance.discount)
         instance.save()
 
         if items_data is not None:

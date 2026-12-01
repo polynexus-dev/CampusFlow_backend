@@ -34,10 +34,21 @@ class LecturerCheckInView(APIView):
         lecture_id = request.data.get("lecture_id")
         latitude = request.data.get("latitude")
         longitude = request.data.get("longitude")
+        geofence_radius_m = request.data.get("geofence_radius_m", 10)
 
         if not lecture_id or latitude is None or longitude is None:
             return Response(
                 {"error": "lecture_id, latitude, and longitude are required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            geofence_radius_m = int(geofence_radius_m)
+            if geofence_radius_m <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "geofence_radius_m must be a positive integer."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -53,6 +64,7 @@ class LecturerCheckInView(APIView):
         # Bind coordinates to the lecture (dynamic classroom geofence center)
         lecture.latitude = latitude
         lecture.longitude = longitude
+        lecture.geofence_radius_m = geofence_radius_m
         lecture.save()
 
         # Record lecturer check-in
@@ -66,7 +78,11 @@ class LecturerCheckInView(APIView):
         )
 
         return Response(
-            {"message": "Check-in successful. Classroom coordinates set to your current location."},
+            {
+                "message": "Check-in successful. Classroom coordinates set to your current location.",
+                "lecture_id": lecture.id,
+                "geofence_radius_m": lecture.geofence_radius_m,
+            },
             status=status.HTTP_200_OK
         )
 
@@ -80,9 +96,20 @@ class LecturerStartSessionView(APIView):
 
     def post(self, request):
         lecture_id = request.data.get("lecture_id")
-        
+        duration_minutes = request.data.get("duration_minutes", 3)
+
         if not lecture_id:
             return Response({"error": "lecture_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            duration_minutes = int(duration_minutes)
+            if duration_minutes <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "duration_minutes must be a positive integer."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
         lecture = get_object_or_404(Lecture, id=lecture_id)
 
@@ -100,13 +127,13 @@ class LecturerStartSessionView(APIView):
             lecture.code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
             lecture.save()
 
-        # Create/restart active attendance session (3 minutes)
+        # Create/restart active attendance session
         session, created = AttendanceSession.objects.update_or_create(
             lecture=lecture,
             defaults={
                 "started_by": request.user,
                 "started_at": timezone.now(),
-                "duration_minutes": 3,
+                "duration_minutes": duration_minutes,
                 "latitude": lecture.latitude,
                 "longitude": lecture.longitude,
                 "is_active": True
@@ -114,7 +141,11 @@ class LecturerStartSessionView(APIView):
         )
 
         return Response(
-            {"message": "Attendance window started successfully for 3 minutes."},
+            {
+                "message": f"Attendance window started successfully for {duration_minutes} minutes.",
+                "lecture_id": lecture.id,
+                "duration_minutes": duration_minutes,
+            },
             status=status.HTTP_201_CREATED
         )
 
@@ -151,28 +182,53 @@ class LecturerAttendanceStatusView(APIView):
                 session_active = True
                 seconds_remaining = int((limit - elapsed).total_seconds())
 
-        # List of students who marked attendance successfully
-        verified_records = Attendance.objects.filter(lecture=lecture).exclude(user=lecture.faculty).select_related('user__student_profile')
-        marked_students = []
-        for record in verified_records:
-            profile = getattr(record.user, 'student_profile', None)
-            marked_students.append({
-                "student_id": profile.student_id if profile else "N/A",
-                "username": record.user.username,
-                "full_name": record.user.get_full_name() or record.user.username,
-                "timestamp": record.check_in_time
-            })
-
-        pending_requests_count = ManualAttendanceRequest.objects.filter(lecture=lecture, status='pending').count()
+        marked_students_count = Attendance.objects.filter(lecture=lecture).exclude(user=lecture.faculty).count()
 
         return Response({
             "is_checked_in": is_checked_in,
             "session_active": session_active,
             "seconds_remaining": seconds_remaining,
-            "marked_students_count": len(marked_students),
-            "marked_students": marked_students,
-            "pending_requests_count": pending_requests_count,
-            "code": lecture.code
+            "marked_students_count": marked_students_count,
+        }, status=status.HTTP_200_OK)
+
+
+class LecturerWindowStatusView(APIView):
+    """
+    GET /api/lecturer/window-status/?lecture_id=...
+    Lightweight endpoint for faculty returning only check-in state,
+    session active status, remaining seconds, and marked student count.
+    """
+    permission_classes = [permissions.IsAuthenticated, IsFaculty, RequiresModule("attendance")]
+
+    def get(self, request):
+        lecture_id = request.query_params.get("lecture_id")
+        if not lecture_id:
+            return Response({"error": "lecture_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        lecture = get_object_or_404(Lecture, id=lecture_id)
+        is_checked_in = Attendance.objects.filter(user=request.user, lecture=lecture).exists()
+        session = AttendanceSession.objects.filter(lecture=lecture).first()
+
+        session_active = False
+        seconds_remaining = 0
+
+        if session and session.is_active:
+            limit = timedelta(minutes=session.duration_minutes)
+            elapsed = timezone.now() - session.started_at
+            if elapsed > limit:
+                session.is_active = False
+                session.save(update_fields=["is_active"])
+            else:
+                session_active = True
+                seconds_remaining = max(0, int((limit - elapsed).total_seconds()))
+
+        marked_students_count = Attendance.objects.filter(lecture=lecture).exclude(user=lecture.faculty).count()
+
+        return Response({
+            "is_checked_in": is_checked_in,
+            "session_active": session_active,
+            "seconds_remaining": seconds_remaining,
+            "marked_students_count": marked_students_count,
         }, status=status.HTTP_200_OK)
 
 

@@ -62,7 +62,7 @@ class LectureListCreateView(APIView):
             lectures = lectures.filter(faculty_id=faculty_id)
 
         lectures = lectures.order_by('start_time')
-        serializer = LectureSerializer(lectures, many=True)
+        serializer = LectureSerializer(lectures, many=True, context={'request': request})
         return Response(serializer.data)
 
     def post(self, request):
@@ -230,10 +230,21 @@ class GenerateLectureCodeView(APIView):
         # Faculty provides their current coordinates to set the geofence center
         lat = request.data.get('latitude')
         lon = request.data.get('longitude')
+        geofence_radius_m = request.data.get('geofence_radius_m', 10)
 
-        if not lat or not lon:
+        if lat is None or lon is None:
             return Response(
                 {"error": "Latitude and Longitude are required to generate an attendance geofence."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            geofence_radius_m = int(geofence_radius_m)
+            if geofence_radius_m <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "geofence_radius_m must be a positive integer."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -244,10 +255,12 @@ class GenerateLectureCodeView(APIView):
         lecture.code = code
         lecture.latitude = lat
         lecture.longitude = lon
+        lecture.geofence_radius_m = geofence_radius_m
         lecture.save()
 
         return Response({
             "message": "Attendance code generated successfully.",
             "code": code,
-            "geofence_center": {"lat": lat, "lon": lon}
+            "geofence_radius_m": lecture.geofence_radius_m,
+            "geofence_center": {"lat": lat, "lon": lon, "radius_m": lecture.geofence_radius_m}
         }, status=status.HTTP_200_OK)

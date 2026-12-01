@@ -5,10 +5,12 @@ import numpy as np
 from celery.exceptions import TimeoutError as CeleryTimeoutError
 from django.core.cache import cache
 from django.db import connection, transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from datetime import timedelta
 from ..demo_guard import is_demo_tenant
+from ..utils import calculate_distance
 from ..models.attendance_session import AttendanceSession
 from ..models.manual_attendance_request import ManualAttendanceRequest
 from rest_framework import generics, permissions, status
@@ -26,12 +28,14 @@ from ..tasks import run_face_pipeline
 from ..models.face_embedding import FaceEmbedding, FaceEmbeddingSample
 from ..models.attendance_log import FaceAttendanceLog
 from ..models.lecture import Lecture
+from ..models.location import Location
 from ..models.attendance import Attendance
 from ..models.profile import StudentProfile
 from ..permissions import RequiresModule
 from ..serializers import (
     FaceRegistrationSerializer,
     MarkAttendanceSerializer,
+    StaffMarkAttendanceSerializer,
     FaceAttendanceLogSerializer,
     AttendanceResultSerializer,
 )
@@ -52,18 +56,39 @@ class IsStudent(permissions.BasePermission):
         )
 
 
+class IsFacultyOrHOD(permissions.BasePermission):
+    """Allow access to Faculty or Department Head (HOD) users."""
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        if user.is_superuser:
+            return True
+        if hasattr(user, "teaching_staff_profile") or hasattr(user, "department_head_profile"):
+            return True
+        return user.groups.filter(name__in=["Faculty", "Department Head"]).exists()
+
+
+class IsStudentOrStaff(permissions.BasePermission):
+    """Allow access to Students, Faculty, or Department Heads."""
+
+    def has_permission(self, request, view):
+        return IsStudent().has_permission(request, view) or IsFacultyOrHOD().has_permission(request, view)
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Face Registration (3-Angle Upload)
 # ──────────────────────────────────────────────────────────────────────────────
 class FaceRegistrationView(APIView):
     """
-    POST /api/register-face/
+    POST /api/register-face/ (and POST /api/staff/register-face/)
 
     Accept three face images (front, left, right), extract ArcFace
-    embeddings, and store them in the database.
+    embeddings, and store them in the database for Students, Faculty, or HOD.
     """
 
-    permission_classes = [IsStudent, RequiresModule("attendance")]
+    permission_classes = [IsStudentOrStaff, RequiresModule("attendance")]
 
     @transaction.atomic
     def post(self, request):
@@ -78,11 +103,13 @@ class FaceRegistrationView(APIView):
         serializer = FaceRegistrationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        try:
-            student = request.user.student_profile
-        except StudentProfile.DoesNotExist:
+        student = getattr(request.user, "student_profile", None)
+        staff_profile = getattr(request.user, "teaching_staff_profile", None)
+        hod_profile = getattr(request.user, "department_head_profile", None)
+
+        if not student and not staff_profile and not hod_profile and not IsFacultyOrHOD().has_permission(request, self):
             return Response(
-                {"error": "Student profile not found. Please register profile first."},
+                {"error": "User profile not found. Please register profile first."},
                 status=status.HTTP_404_NOT_FOUND,
             )
 
@@ -106,11 +133,18 @@ class FaceRegistrationView(APIView):
                     angle, yaw, pitch or 0.0, roll or 0.0,
                 )
 
-            FaceEmbedding.objects.update_or_create(
-                student=student,
-                angle=angle,
-                defaults={"embedding": embedding.tolist()},
-            )
+            if student:
+                FaceEmbedding.objects.update_or_create(
+                    student=student,
+                    angle=angle,
+                    defaults={"embedding": embedding.tolist()},
+                )
+            else:
+                FaceEmbedding.objects.update_or_create(
+                    user=request.user,
+                    angle=angle,
+                    defaults={"embedding": embedding.tolist()},
+                )
             results[angle] = "✓ Embedding stored"
 
         if errors:
@@ -125,8 +159,15 @@ class FaceRegistrationView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        student.is_face_registered = True
-        student.save(update_fields=["is_face_registered"])
+        if student:
+            student.is_face_registered = True
+            student.save(update_fields=["is_face_registered"])
+        if staff_profile:
+            staff_profile.is_face_registered = True
+            staff_profile.save(update_fields=["is_face_registered"])
+        if hod_profile:
+            hod_profile.is_face_registered = True
+            hod_profile.save(update_fields=["is_face_registered"])
 
         # ── Log the explicit Biometric Consent event ──
         from ..models.face_embedding import BiometricConsentLog
@@ -134,6 +175,7 @@ class FaceRegistrationView(APIView):
         ip_addr, _ = get_client_ip(request)
         BiometricConsentLog.objects.create(
             student=student,
+            user=None if student else request.user,
             consent_given=True,
             consent_version="v1.0",
             ip_address=ip_addr,
@@ -141,8 +183,8 @@ class FaceRegistrationView(APIView):
         )
 
         logger.info(
-            "Face registration complete and consent logged for student %s (user_id=%d)",
-            student.student_id,
+            "Face registration complete and consent logged for %s (user_id=%d)",
+            student.student_id if student else request.user.username,
             request.user.id,
         )
 
@@ -169,16 +211,18 @@ class LivenessChallengeView(APIView):
     Issue a random, single-use liveness challenge for the upcoming attendance capture.
     """
 
-    permission_classes = [IsStudent, RequiresModule("attendance")]
+    permission_classes = [IsStudentOrStaff, RequiresModule("attendance")]
 
     def get(self, request):
         challenge_type = secrets.choice(_CHALLENGE_TYPES)
         challenge_id   = secrets.token_urlsafe(32)
         cache.set(f"liveness:{challenge_id}", challenge_type, timeout=_CHALLENGE_TTL)
 
+        student = getattr(request.user, "student_profile", None)
+        actor = student.student_id if student else request.user.username
         logger.info(
-            "Liveness challenge issued — student=%s, type=%s, id=%s",
-            request.user.student_profile.student_id,
+            "Liveness challenge issued — user=%s, type=%s, id=%s",
+            actor,
             challenge_type,
             challenge_id,
         )
@@ -203,12 +247,16 @@ class MarkAttendanceView(APIView):
         serializer = MarkAttendanceSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        lecture_id        = serializer.validated_data["lecture_id"]
-        photo             = serializer.validated_data["photo"]
-        photo_bytes       = photo.read()
-        photo_prev        = serializer.validated_data.get("photo_prev")
-        photo_prev_bytes  = photo_prev.read() if photo_prev else None
-        challenge_id      = serializer.validated_data["challenge_id"]
+        lecture_id         = serializer.validated_data["lecture_id"]
+        photo              = serializer.validated_data["photo"]
+        photo_bytes        = photo.read()
+        photo_prev         = serializer.validated_data.get("photo_prev")
+        photo_prev_bytes   = photo_prev.read() if photo_prev else None
+        challenge_id       = serializer.validated_data["challenge_id"]
+        latitude           = serializer.validated_data["latitude"]
+        longitude          = serializer.validated_data["longitude"]
+        verification_token = serializer.validated_data.get("verification_token")
+        device_id          = serializer.validated_data.get("device_id") or request.data.get("device_id")
 
         # ── Validate student profile ──────────────────────────────────────
         try:
@@ -260,6 +308,43 @@ class MarkAttendanceView(APIView):
             return Response(
                 {"error": "Attendance already marked for this lecture."},
                 status=status.HTTP_409_CONFLICT,
+            )
+
+        # ── Step 0a: Require Step 2 code-verification token ───────────────
+        code_cache_key = f"att_code_verified:{request.user.id}:{lecture.id}"
+        verified_code_data = cache.get(code_cache_key)
+        if not verified_code_data or not verification_token or verified_code_data.get("token") != verification_token:
+            return Response(
+                {
+                    "success": False,
+                    "is_verified": False,
+                    "message": "Lecture code verification missing or expired. Please verify the code via /api/attendance/lecture-checkin/ first.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # ── Step 0b: Enforce 10m geofence ─────────────────────────────────
+        if lecture.latitude is None or lecture.longitude is None:
+            return Response(
+                {"error": "This lecture does not have a geofence set by the faculty yet."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        allowed_radius = lecture.geofence_radius_m or 10
+        distance = calculate_distance(
+            float(latitude), float(longitude),
+            float(lecture.latitude), float(lecture.longitude),
+        )
+        if distance > allowed_radius:
+            return Response(
+                {
+                    "success": False,
+                    "is_verified": False,
+                    "message": f"Geofence validation failed. You are {distance:.2f}m away from the classroom center.",
+                    "distance_meters": round(distance, 2),
+                    "allowed_radius_meters": allowed_radius,
+                },
+                status=status.HTTP_403_FORBIDDEN,
             )
 
         # ── Step 1: Validate challenge token (single-use) ─────────────────
@@ -404,13 +489,15 @@ class MarkAttendanceView(APIView):
             )
 
             if is_verified:
+                # Consume the Step 2 code-verification token (single-use)
+                cache.delete(code_cache_key)
                 # Also create standard attendance check-in record
-                device_id = request.data.get("device_id") or "Face Verification"
+                resolved_device_id = device_id or verified_code_data.get("device_id") or "Face Verification"
                 Attendance.objects.get_or_create(
                     user=request.user,
                     lecture=lecture,
                     defaults={
-                        "device_id": device_id,
+                        "device_id": resolved_device_id,
                         "is_geofence_valid": True,
                         "verification_method": "face_geofence"
                     }
@@ -610,3 +697,203 @@ class StudentManualRequestStatusView(APIView):
             "reason": req.reason,
             "requested_at": req.requested_at
         }, status=status.HTTP_200_OK)
+
+
+class StaffMarkAttendanceView(APIView):
+    """
+    POST /api/staff/mark-attendance/
+
+    Separate face + geofence attendance endpoint for Faculty and HOD.
+    Does NOT require an active lecture attendance window or lecture code —
+    marks daily attendance as soon as the user is within a campus geofence
+    location and passes liveness + face verification.
+    """
+
+    permission_classes = [IsFacultyOrHOD, RequiresModule("attendance")]
+
+    def post(self, request):
+        serializer = StaffMarkAttendanceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        photo            = serializer.validated_data["photo"]
+        photo_bytes      = photo.read()
+        photo_prev       = serializer.validated_data.get("photo_prev")
+        photo_prev_bytes = photo_prev.read() if photo_prev else None
+        challenge_id     = serializer.validated_data["challenge_id"]
+        latitude         = float(serializer.validated_data["latitude"])
+        longitude        = float(serializer.validated_data["longitude"])
+        location_id      = serializer.validated_data.get("location_id")
+        device_id        = serializer.validated_data.get("device_id") or request.data.get("device_id") or "Face Verification"
+
+        # ── 1. Ensure face is registered for this user ────────────────────
+        stored_records = list(FaceEmbedding.objects.filter(user=request.user))
+        if not stored_records:
+            return Response(
+                {"error": "Face not registered. Please complete face registration first via /api/staff/register-face/."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # ── 2. Prevent duplicate daily staff attendance ───────────────────
+        today = timezone.localdate()
+        if Attendance.objects.filter(user=request.user, lecture__isnull=True, check_in_time__date=today).exists():
+            return Response(
+                {"error": "Attendance already marked for today."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        # ── 3. Resolve geofence location (no attendance window required) ──
+        if location_id:
+            loc_q = Q(location_id=location_id)
+            if str(location_id).isdigit():
+                loc_q |= Q(id=int(location_id))
+            target_location = Location.objects.filter(loc_q).first()
+            if not target_location:
+                return Response(
+                    {"error": f"Location '{location_id}' not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            candidates = [target_location]
+        else:
+            candidates = list(Location.objects.filter(is_premises_entry=True))
+            if not candidates:
+                candidates = list(Location.objects.all())
+
+        if not candidates:
+            return Response(
+                {"error": "No campus geofence location configured. Please contact admin."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        nearest_location = None
+        nearest_distance = None
+        for loc in candidates:
+            dist = calculate_distance(latitude, longitude, float(loc.latitude), float(loc.longitude))
+            if nearest_distance is None or dist < nearest_distance:
+                nearest_distance = dist
+                nearest_location = loc
+
+        allowed_radius = nearest_location.geofence_radius_meters
+        if nearest_distance > allowed_radius:
+            return Response(
+                {
+                    "success": False,
+                    "is_verified": False,
+                    "message": (
+                        f"Geofence validation failed. You are {nearest_distance:.2f}m away "
+                        f"from {nearest_location.name} (allowed: {allowed_radius}m)."
+                    ),
+                    "location_name": nearest_location.name,
+                    "distance_meters": round(nearest_distance, 2),
+                    "allowed_radius_meters": allowed_radius,
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # ── 4. Validate single-use liveness challenge ─────────────────────
+        challenge_type = cache.get(f"liveness:{challenge_id}")
+        if not challenge_type:
+            return Response(
+                {
+                    "success": False,
+                    "is_verified": False,
+                    "confidence_score": 0.0,
+                    "liveness_passed": False,
+                    "message": "Liveness challenge expired or already used. Please try again.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        cache.delete(f"liveness:{challenge_id}")
+
+        # ── 5. Run liveness + motion + embedding extraction via Celery ────
+        photo_b64 = base64.b64encode(photo_bytes).decode("ascii")
+        photo_prev_b64 = base64.b64encode(photo_prev_bytes).decode("ascii") if photo_prev_bytes else None
+        try:
+            pipeline_result = run_face_pipeline.delay(
+                photo_b64, photo_prev_b64, challenge_type,
+            ).get(timeout=django_settings.FACE_PIPELINE_TASK_TIMEOUT)
+        except CeleryTimeoutError:
+            return Response(
+                {
+                    "success": False,
+                    "is_verified": False,
+                    "confidence_score": 0.0,
+                    "liveness_passed": False,
+                    "message": "Attendance verification timed out. Please try again.",
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        if not pipeline_result["liveness_passed"]:
+            return Response(
+                {
+                    "success": False,
+                    "is_verified": False,
+                    "confidence_score": 0.0,
+                    "liveness_passed": False,
+                    "message": f"Liveness check failed: {pipeline_result['liveness_msg']}",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not pipeline_result["motion_ok"]:
+            return Response(
+                {
+                    "success": False,
+                    "is_verified": False,
+                    "confidence_score": 0.0,
+                    "liveness_passed": False,
+                    "message": f"Liveness check failed: {pipeline_result['motion_msg']}",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if pipeline_result["embedding_error"]:
+            return Response(
+                {"error": pipeline_result["embedding_error"]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        live_embedding = np.array(pipeline_result["embedding"], dtype=np.float32)
+        stored_embeddings = [np.array(record.embedding, dtype=np.float32) for record in stored_records]
+
+        is_match, best_score, _ = compare_embeddings(live_embedding, stored_embeddings)
+        is_verified = is_match
+
+        with transaction.atomic():
+            FaceAttendanceLog.objects.create(
+                user=request.user,
+                location=nearest_location,
+                confidence_score=best_score,
+                is_verified=is_verified,
+                liveness_passed=True,
+            )
+
+            if is_verified:
+                Attendance.objects.create(
+                    user=request.user,
+                    device_id=device_id,
+                    is_geofence_valid=True,
+                    verification_method="face_geofence",
+                )
+                message = f"Staff attendance marked successfully at {nearest_location.name} (confidence: {best_score:.2%})."
+                resp_status = status.HTTP_200_OK
+            else:
+                message = (
+                    f"Face verification failed (confidence: {best_score:.2%}). "
+                    "The photo does not match the registered face."
+                )
+                resp_status = status.HTTP_400_BAD_REQUEST
+
+        return Response(
+            {
+                "success": is_verified,
+                "is_verified": is_verified,
+                "confidence_score": round(float(best_score), 4),
+                "liveness_passed": True,
+                "location_name": nearest_location.name,
+                "distance_meters": round(nearest_distance, 2),
+                "allowed_radius_meters": allowed_radius,
+                "message": message,
+            },
+            status=resp_status,
+        )

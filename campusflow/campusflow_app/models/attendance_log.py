@@ -1,6 +1,8 @@
+from django.contrib.auth.models import User
 from django.db import models
 from .profile import StudentProfile
 from .lecture import Lecture
+from .location import Location
 
 class FaceAttendanceLog(models.Model):
     """
@@ -12,11 +14,29 @@ class FaceAttendanceLog(models.Model):
         StudentProfile,
         on_delete=models.CASCADE,
         related_name="face_attendance_logs",
+        null=True,
+        blank=True,
+    )
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="face_attendance_logs",
+        null=True,
+        blank=True,
     )
     lecture = models.ForeignKey(
         Lecture,
         on_delete=models.CASCADE,
         related_name="face_attendance_logs",
+        null=True,
+        blank=True,
+    )
+    location = models.ForeignKey(
+        Location,
+        on_delete=models.SET_NULL,
+        related_name="face_attendance_logs",
+        null=True,
+        blank=True,
     )
     timestamp = models.DateTimeField(auto_now_add=True)
     confidence_score = models.FloatField(

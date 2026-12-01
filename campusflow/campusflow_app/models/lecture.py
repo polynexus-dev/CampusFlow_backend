@@ -15,6 +15,7 @@ class Lecture(models.Model):
     code = models.CharField(max_length=20, unique=True, null=True, blank=True)
     latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
     longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    geofence_radius_m = models.PositiveIntegerField(default=10)
     # Online / hybrid class link. No Zoom/Meet API integration: faculty paste
     # the meeting link and students open it from the timetable or mobile app.
     MEETING_PROVIDER_CHOICES = [

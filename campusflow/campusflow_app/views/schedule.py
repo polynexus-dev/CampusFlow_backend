@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -8,6 +10,7 @@ from django.utils import timezone
 from ..models.schedule import Schedule
 from ..models.lecture import Lecture
 from ..models.attendance import Attendance
+from ..models.academics import Term
 from ..serializers import ScheduleSerializer
 from ..permissions import RequiresModule, get_user_group, is_saas_admin, IsFacultyOrAbove
 from ..utils.tenant_utils import ensure_tenant_schema
@@ -147,6 +150,68 @@ class ScheduleListView(APIView):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
+class ScheduleDetailView(APIView):
+    """
+    GET / PUT / PATCH / DELETE /api/schedules/<id>/
+    """
+    permission_classes = [IsAuthenticated, RequiresModule("schedule")]
+
+    def _get_object(self, pk):
+        return Schedule.objects.select_related(
+            'course', 'classroom', 'faculty', 'course_offering__section'
+        ).filter(pk=pk).first()
+
+    def _can_write(self, user, schedule):
+        user_group = get_user_group(user)
+        if is_saas_admin(user) or user_group in ('Management', 'Administrator', 'Department Head'):
+            return True
+        if user_group == 'Faculty' and schedule.faculty_id == user.id:
+            return True
+        return False
+
+    def get(self, request, pk):
+        ensure_tenant_schema(request)
+        schedule = self._get_object(pk)
+        if not schedule:
+            return Response({"error": "Schedule not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(ScheduleSerializer(schedule).data, status=status.HTTP_200_OK)
+
+    def put(self, request, pk):
+        return self._update(request, pk, partial=False)
+
+    def patch(self, request, pk):
+        return self._update(request, pk, partial=True)
+
+    def _update(self, request, pk, partial):
+        ensure_tenant_schema(request)
+        schedule = self._get_object(pk)
+        if not schedule:
+            return Response({"error": "Schedule not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not self._can_write(request.user, schedule):
+            return Response(
+                {"error": "You are not authorized to update this schedule."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        serializer = ScheduleSerializer(schedule, data=request.data, partial=partial)
+        if serializer.is_valid():
+            serializer.save()
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    def delete(self, request, pk):
+        ensure_tenant_schema(request)
+        schedule = self._get_object(pk)
+        if not schedule:
+            return Response({"error": "Schedule not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not self._can_write(request.user, schedule):
+            return Response(
+                {"error": "You are not authorized to delete this schedule."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        schedule.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class TeacherTodayScheduleView(APIView):
     """
     GET /api/schedule/today/
@@ -160,6 +225,38 @@ class TeacherTodayScheduleView(APIView):
         ensure_tenant_schema(request)
 
         today = timezone.localdate()
+        weekday_name = today.strftime("%A")
+
+        # Auto-create Lecture records for today's active timetable slots so
+        # lecture_id always exists when faculty enables GPS and generates a code.
+        schedule_qs = Schedule.objects.filter(
+            day_of_week=weekday_name,
+            is_draft=False,
+            classroom__isnull=False,
+        ).filter(
+            Q(substitute_faculty=request.user)
+            | Q(substitute_faculty__isnull=True, faculty=request.user)
+        ).select_related("course", "classroom")
+
+        current_term = Term.objects.filter(is_current=True).first()
+        if current_term:
+            schedule_qs = schedule_qs.filter(Q(term=current_term) | Q(term__isnull=True))
+
+        tz = timezone.get_current_timezone()
+        for sched in schedule_qs:
+            start_dt = timezone.make_aware(datetime.combine(today, sched.start_time), tz)
+            end_dt = timezone.make_aware(datetime.combine(today, sched.end_time), tz)
+            Lecture.objects.get_or_create(
+                faculty=request.user,
+                classroom=sched.classroom,
+                start_time=start_dt,
+                end_time=end_dt,
+                defaults={
+                    "name": f"{sched.course.course_code} - {sched.course.course_name}",
+                    "subject": sched.course.course_name,
+                },
+            )
+
         lectures = Lecture.objects.filter(
             faculty=request.user, start_time__date=today
         ).select_related("classroom").order_by("start_time")
@@ -176,6 +273,8 @@ class TeacherTodayScheduleView(APIView):
                 "end_time": lecture.end_time.isoformat(),
                 "meeting_url": lecture.meeting_url or None,
                 "meeting_provider": lecture.meeting_provider or None,
+                "geofence_radius_m": lecture.geofence_radius_m,
+                "is_checked_in": lecture.latitude is not None and lecture.longitude is not None,
                 "attendance_marked_count": marked_count,
                 "attendance_pending": marked_count == 0,
             })

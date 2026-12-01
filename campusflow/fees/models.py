@@ -68,6 +68,23 @@ class FeeStructure(models.Model):
         "campusflow_app.AcademicYear", on_delete=models.SET_NULL,
         null=True, blank=True, related_name="fee_structures",
     )
+    caste_category = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        help_text="Optional caste category filter, e.g. obc, sc, st, open.",
+    )
+    admission_type = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        help_text="Optional admission type filter, e.g. cap, management.",
+    )
+    discount = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="List of discounts, e.g. [{'type': 'caste discount for sc', 'amount': 100000}].",
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

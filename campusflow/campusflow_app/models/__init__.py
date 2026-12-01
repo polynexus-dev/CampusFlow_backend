@@ -156,3 +156,4 @@ from .lms import CourseModule, LearningResource, ResourceView
 
 # ── Background jobs (exports/reports polled by the apps) ──
 from .background_job import BackgroundJob
+from .profile import CasteCategory, AdmissionType

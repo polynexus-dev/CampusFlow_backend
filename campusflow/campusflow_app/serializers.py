@@ -38,6 +38,8 @@ from .models.library import Book, BookCopy, BookIssue
 from .models.location import Location
 from .models.profile import (
     AdministratorProfile,
+    AdmissionType,
+    CasteCategory,
     DepartmentHeadProfile,
     ManagementProfile,
     NonTeachingStaffProfile,
@@ -105,11 +107,17 @@ class LectureSerializer(serializers.ModelSerializer):
     classroom_name = serializers.CharField(source='classroom.name', read_only=True)
     faculty_username = serializers.CharField(source='faculty.username', read_only=True)
     teacher_name = serializers.SerializerMethodField(read_only=True)
+    is_checked_in = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = Lecture
-        fields = ('id', 'name', 'subject', 'faculty', 'faculty_username', 'teacher_name', 'classroom', 'classroom_name', 'start_time', 'end_time', 'code', 'meeting_url', 'meeting_provider', 'created_at')
-        read_only_fields = ('id', 'code', 'created_at')
+        fields = (
+            'id', 'name', 'subject', 'faculty', 'faculty_username', 'teacher_name',
+            'classroom', 'classroom_name', 'start_time', 'end_time', 'code',
+            'latitude', 'longitude', 'geofence_radius_m', 'is_checked_in',
+            'meeting_url', 'meeting_provider', 'created_at'
+        )
+        read_only_fields = ('id', 'code', 'is_checked_in', 'created_at')
         extra_kwargs = {
             'classroom': {'required': True, 'allow_null': False}
         }
@@ -118,6 +126,16 @@ class LectureSerializer(serializers.ModelSerializer):
         if obj.faculty:
             return obj.faculty.get_full_name() or obj.faculty.username
         return None
+
+    def get_is_checked_in(self, obj):
+        return obj.latitude is not None and obj.longitude is not None
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get('request')
+        if request and getattr(request, 'user', None) and hasattr(request.user, 'student_profile'):
+            data.pop('code', None)
+        return data
 
 
 class LectureAttendanceCodeSerializer(serializers.Serializer):
@@ -706,10 +724,12 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
     profile_picture = serializers.ImageField(required=False, allow_null=True)
     religion = serializers.CharField(max_length=100, required=False, allow_blank=True)
     category = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    caste_category = serializers.CharField(max_length=50, required=False, allow_blank=True, allow_null=True)
     disability_status = serializers.BooleanField(required=False, allow_null=True)
     disability_details = serializers.CharField(max_length=500, required=False, allow_blank=True)
     admission_date = serializers.DateField(required=False, allow_null=True)
     admission_number = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    admission_type = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
     batch_academic_year = serializers.CharField(max_length=50, required=False, allow_blank=True)
     current_semester_year = serializers.CharField(max_length=50, required=False, allow_blank=True)
     section_division = serializers.CharField(max_length=10, required=False, allow_blank=True)
@@ -759,8 +779,8 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
             'current_district', 'current_state', 'current_pincode',
             'permanent_address_line1', 'permanent_address_line2', 'permanent_city',
             'permanent_district', 'permanent_state', 'permanent_pincode', 'profile_picture',
-            'religion', 'category', 'disability_status', 'disability_details',
-            'admission_date', 'admission_number', 'batch_academic_year', 'current_semester_year',
+            'religion', 'category', 'caste_category', 'disability_status', 'disability_details',
+            'admission_date', 'admission_number', 'admission_type', 'batch_academic_year', 'current_semester_year',
             'section_division', 'previous_school_college', 'tenth_marksheet_percentage',
             'twelfth_marksheet_percentage', 'biometric_id', 'hostel_transport_details',
             'scholarship_fee_concession_details', 'medical_conditions_allergies',
@@ -873,8 +893,8 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
             'current_district', 'current_state', 'current_pincode',
             'permanent_address_line1', 'permanent_address_line2', 'permanent_city',
             'permanent_district', 'permanent_state', 'permanent_pincode', 'profile_picture',
-            'religion', 'category', 'disability_status', 'disability_details',
-            'admission_date', 'admission_number', 'batch_academic_year', 'current_semester_year',
+            'religion', 'category', 'caste_category', 'disability_status', 'disability_details',
+            'admission_date', 'admission_number', 'admission_type', 'batch_academic_year', 'current_semester_year',
             'section_division', 'previous_school_college', 'tenth_marksheet_percentage',
             'twelfth_marksheet_percentage', 'biometric_id', 'hostel_transport_details',
             'scholarship_fee_concession_details', 'medical_conditions_allergies',
@@ -1076,6 +1096,62 @@ class MarkAttendanceSerializer(serializers.Serializer):
     )
     challenge_id = serializers.CharField(
         help_text="Single-use token from /api/liveness-challenge/.",
+    )
+    latitude = serializers.DecimalField(
+        max_digits=9,
+        decimal_places=6,
+        help_text="Student's current GPS latitude.",
+    )
+    longitude = serializers.DecimalField(
+        max_digits=9,
+        decimal_places=6,
+        help_text="Student's current GPS longitude.",
+    )
+    verification_token = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text="Short-lived verification token from /api/attendance/lecture-checkin/ or /api/attendance/verify-code/.",
+    )
+    device_id = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text="Device identifier for anti-proxy verification.",
+    )
+
+
+class StaffMarkAttendanceSerializer(serializers.Serializer):
+    """
+    Request body for Faculty & HOD geofence + face attendance verification (no lecture window required).
+    """
+    photo = serializers.ImageField(
+        help_text="Live selfie captured by the faculty or HOD."
+    )
+    photo_prev = serializers.ImageField(
+        required=False,
+        help_text="Baseline frame captured before the challenge action, used for motion liveness check.",
+    )
+    challenge_id = serializers.CharField(
+        help_text="Single-use token from /api/liveness-challenge/.",
+    )
+    latitude = serializers.DecimalField(
+        max_digits=9,
+        decimal_places=6,
+        help_text="Current GPS latitude.",
+    )
+    longitude = serializers.DecimalField(
+        max_digits=9,
+        decimal_places=6,
+        help_text="Current GPS longitude.",
+    )
+    location_id = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text="Optional Location ID to validate geofence against (defaults to nearest campus location).",
+    )
+    device_id = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text="Optional device identifier.",
     )
 
 
@@ -1986,5 +2062,19 @@ class StudentScholarshipRecordSerializer(serializers.ModelSerializer):
 
     def get_student_name(self, obj):
         return obj.student.get_full_name() or obj.student.username
+
+
+class CasteCategorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CasteCategory
+        fields = ["id", "name", "code", "description", "is_active", "created_at"]
+        read_only_fields = ["created_at"]
+
+
+class AdmissionTypeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AdmissionType
+        fields = ["id", "name", "code", "description", "is_active", "created_at"]
+        read_only_fields = ["created_at"]
 
 

@@ -21,7 +21,7 @@ from django.views.decorators.csrf import csrf_exempt
 # ── Third-Party Framework Imports ─────────────────────────────────────────────
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
-from rest_framework import generics, permissions, status
+from rest_framework import generics, permissions, status, viewsets
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -1849,7 +1849,7 @@ class StudentUserProfileView(APIView):
                 "middle_name": stud.middle_name, "date_of_birth": stud.date_of_birth,
                 "gender": stud.gender, "blood_group": stud.blood_group,
                 "aadhaar_number": stud.aadhaar_number if is_admin else mask_sensitive_field(stud.aadhaar_number), "nationality": stud.nationality,
-                "religion": stud.religion, "category": stud.category,
+                "religion": stud.religion, "category": stud.category, "caste_category": stud.caste_category,
                 "disability_status": stud.disability_status,
                 "disability_details": stud.disability_details,
                 "emergency_contact_name": stud.emergency_contact_name,
@@ -1869,6 +1869,7 @@ class StudentUserProfileView(APIView):
                 "permanent_pincode": stud.permanent_pincode,
                 "admission_date": stud.admission_date,
                 "admission_number": stud.admission_number,
+                "admission_type": stud.admission_type,
                 "program_enrolled_in": stud.program_enrolled_in if stud.program_enrolled_in else None,
                 "batch_academic_year": stud.batch_academic_year,
                 "current_semester_year": stud.current_semester_year,
@@ -1959,8 +1960,8 @@ class StudentUserProfileView(APIView):
             'current_district', 'current_state', 'current_pincode',
             'permanent_address_line1', 'permanent_address_line2', 'permanent_city',
             'permanent_district', 'permanent_state', 'permanent_pincode',
-            'religion', 'category', 'disability_status', 'disability_details',
-            'admission_date', 'admission_number', 'batch_academic_year', 'current_semester_year',
+            'religion', 'category', 'caste_category', 'disability_status', 'disability_details',
+            'admission_date', 'admission_number', 'admission_type', 'batch_academic_year', 'current_semester_year',
             'section_division', 'previous_school_college', 'tenth_marksheet_percentage',
             'twelfth_marksheet_percentage', 'biometric_id', 'hostel_transport_details',
             'scholarship_fee_concession_details', 'medical_conditions_allergies',
@@ -3142,3 +3143,55 @@ class RolesListView(APIView):
             "student",
         ]
         return Response({"roles": roles}, status=status.HTTP_200_OK)
+
+
+class CasteCategoryViewSet(viewsets.ModelViewSet):
+    """
+    CRUD for Caste Categories (used in student registration dropdowns).
+    - GET: any authenticated user (filter ?active_only=true).
+    - POST/PUT/PATCH/DELETE: College Admin / SaaS Admin only.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get_serializer_class(self):
+        from ..serializers import CasteCategorySerializer
+        return CasteCategorySerializer
+
+    def get_queryset(self):
+        from ..models.profile import CasteCategory
+        qs = CasteCategory.objects.all()
+        active_only = self.request.query_params.get("active_only")
+        if active_only and active_only.lower() in ("true", "1"):
+            qs = qs.filter(is_active=True)
+        return qs
+
+    def get_permissions(self):
+        if self.action in ("create", "update", "partial_update", "destroy"):
+            return [IsAuthenticated(), IsSaaSOrCollegeAdmin()]
+        return [IsAuthenticated()]
+
+
+class AdmissionTypeViewSet(viewsets.ModelViewSet):
+    """
+    CRUD for Admission Types (used in student registration dropdowns).
+    - GET: any authenticated user (filter ?active_only=true).
+    - POST/PUT/PATCH/DELETE: College Admin / SaaS Admin only.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get_serializer_class(self):
+        from ..serializers import AdmissionTypeSerializer
+        return AdmissionTypeSerializer
+
+    def get_queryset(self):
+        from ..models.profile import AdmissionType
+        qs = AdmissionType.objects.all()
+        active_only = self.request.query_params.get("active_only")
+        if active_only and active_only.lower() in ("true", "1"):
+            qs = qs.filter(is_active=True)
+        return qs
+
+    def get_permissions(self):
+        if self.action in ("create", "update", "partial_update", "destroy"):
+            return [IsAuthenticated(), IsSaaSOrCollegeAdmin()]
+        return [IsAuthenticated()]

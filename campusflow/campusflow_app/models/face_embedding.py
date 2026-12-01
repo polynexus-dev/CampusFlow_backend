@@ -1,4 +1,6 @@
+from django.contrib.auth.models import User
 from django.db import models
+from django.db.models import Q
 from .profile import StudentProfile
 
 class FaceEmbedding(models.Model):
@@ -16,6 +18,15 @@ class FaceEmbedding(models.Model):
         StudentProfile,
         on_delete=models.CASCADE,
         related_name="face_embeddings",
+        null=True,
+        blank=True,
+    )
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="face_embeddings",
+        null=True,
+        blank=True,
     )
     angle = models.CharField(max_length=10, choices=Angle.choices)
     image = models.ImageField(
@@ -41,16 +52,22 @@ class FaceEmbedding(models.Model):
         db_table = "face_embeddings"
         verbose_name = "Face Embedding"
         verbose_name_plural = "Face Embeddings"
-        # One embedding per angle per student
+        # One embedding per angle per student (or per staff/HOD user)
         constraints = [
             models.UniqueConstraint(
                 fields=["student", "angle"],
                 name="unique_student_angle",
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["user", "angle"],
+                condition=Q(user__isnull=False),
+                name="unique_user_angle",
+            ),
         ]
 
     def __str__(self):
-        return f"{self.student} — {self.get_angle_display()}"
+        owner = self.student or self.user
+        return f"{owner} — {self.get_angle_display()}"
 
 
 class FaceEmbeddingSample(models.Model):
@@ -114,7 +131,16 @@ class BiometricConsentLog(models.Model):
     student = models.ForeignKey(
         StudentProfile,
         on_delete=models.CASCADE,
-        related_name="biometric_consents"
+        related_name="biometric_consents",
+        null=True,
+        blank=True,
+    )
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="biometric_consents",
+        null=True,
+        blank=True,
     )
     consent_given = models.BooleanField(default=True)
     consent_timestamp = models.DateTimeField(auto_now_add=True)
