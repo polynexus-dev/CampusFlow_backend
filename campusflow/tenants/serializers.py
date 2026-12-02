@@ -120,6 +120,8 @@ class TenantListSerializer(serializers.ModelSerializer):
             ret['paytm_merchant_key'] = '********'
         if ret.get('mobikwik_secret_key'):
             ret['mobikwik_secret_key'] = '********'
+        from campusflow_app.views.module_permissions import build_module_access_payload
+        ret.update(build_module_access_payload(instance))
         return ret
 
     def get_domain_name(self, obj):
@@ -207,6 +209,12 @@ class TenantUpdateSerializer(serializers.ModelSerializer):
             if validated_data.get(field) == '********':
                 validated_data.pop(field)
         return super().update(instance, validated_data)
+
+    def to_representation(self, instance):
+        ret = super().to_representation(instance)
+        from campusflow_app.views.module_permissions import build_module_access_payload
+        ret.update(build_module_access_payload(instance))
+        return ret
 
 
 class InvoiceSerializer(serializers.ModelSerializer):

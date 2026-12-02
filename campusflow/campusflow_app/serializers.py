@@ -1237,9 +1237,96 @@ from hostel.serializers import (
 
 # ── Training & Placement (TPO) Serializers ──
 class RecruitmentDriveSerializer(serializers.ModelSerializer):
+    department_name = serializers.CharField(source='department.name', read_only=True, default=None)
+    program_name = serializers.CharField(source='program.short_name', read_only=True, default=None)
+    batch_name = serializers.CharField(source='batch.name', read_only=True, default=None)
+    department_names = serializers.SerializerMethodField()
+    program_names = serializers.SerializerMethodField()
+    batch_names = serializers.SerializerMethodField()
+
     class Meta:
         model = RecruitmentDrive
         fields = '__all__'
+        extra_kwargs = {
+            'department': {'required': False, 'allow_null': True},
+            'program': {'required': False, 'allow_null': True},
+            'batch': {'required': False, 'allow_null': True},
+            'semester_number': {'required': False, 'allow_null': True},
+            'departments': {'required': False},
+            'programs': {'required': False},
+            'batches': {'required': False},
+            'semester_numbers': {'required': False},
+        }
+
+    def get_department_names(self, obj):
+        return [d.name for d in obj.departments.all()]
+
+    def get_program_names(self, obj):
+        return [p.short_name or p.name for p in obj.programs.all()]
+
+    def get_batch_names(self, obj):
+        return [b.name for b in obj.batches.all()]
+
+    def validate_semester_numbers(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list) or not all(isinstance(v, int) and v > 0 for v in value):
+            raise serializers.ValidationError("semester_numbers must be a list of positive integers, e.g. [7, 8].")
+        return sorted(set(value))
+
+    def create(self, validated_data):
+        departments = validated_data.pop('departments', [])
+        programs = validated_data.pop('programs', [])
+        batches = validated_data.pop('batches', [])
+
+        if not departments and validated_data.get('department'):
+            departments = [validated_data['department']]
+        elif len(departments) == 1 and not validated_data.get('department'):
+            validated_data['department'] = departments[0]
+
+        if not programs and validated_data.get('program'):
+            programs = [validated_data['program']]
+        elif len(programs) == 1 and not validated_data.get('program'):
+            validated_data['program'] = programs[0]
+
+        if not batches and validated_data.get('batch'):
+            batches = [validated_data['batch']]
+        elif len(batches) == 1 and not validated_data.get('batch'):
+            validated_data['batch'] = batches[0]
+
+        sem_nums = validated_data.get('semester_numbers') or []
+        if not sem_nums and validated_data.get('semester_number'):
+            validated_data['semester_numbers'] = [validated_data['semester_number']]
+        elif len(sem_nums) == 1 and not validated_data.get('semester_number'):
+            validated_data['semester_number'] = sem_nums[0]
+
+        drive = super().create(validated_data)
+        if departments:
+            drive.departments.set(departments)
+        if programs:
+            drive.programs.set(programs)
+        if batches:
+            drive.batches.set(batches)
+        return drive
+
+    def update(self, instance, validated_data):
+        departments = validated_data.pop('departments', None)
+        programs = validated_data.pop('programs', None)
+        batches = validated_data.pop('batches', None)
+        drive = super().update(instance, validated_data)
+        if departments is not None:
+            drive.departments.set(departments)
+            drive.department = departments[0] if len(departments) == 1 else None
+            drive.save(update_fields=['department'])
+        if programs is not None:
+            drive.programs.set(programs)
+            drive.program = programs[0] if len(programs) == 1 else None
+            drive.save(update_fields=['program'])
+        if batches is not None:
+            drive.batches.set(batches)
+            drive.batch = batches[0] if len(batches) == 1 else None
+            drive.save(update_fields=['batch'])
+        return drive
 
 class PlacementApplicationSerializer(serializers.ModelSerializer):
     student_name = serializers.CharField(source='student.user.get_full_name', read_only=True)

@@ -154,8 +154,25 @@ class StudentFeeInvoice(models.Model):
     due_date = models.DateField()
     total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    discount = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="List of discounts, e.g. [{'type': 'caste discount for obc', 'amount': 10000}].",
+    )
     paid_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_UNPAID)
+    caste_category = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        help_text="Optional caste category for this invoice (e.g. obc, sc, st, open).",
+    )
+    admission_type = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        help_text="Optional admission type for this invoice (e.g. cap, management).",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework import status, viewsets
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
@@ -10,9 +11,37 @@ TPO_PERMS = [IsAuthenticated, RequiresModule("tpo"), ManagedBy("Placement Office
 
 
 class RecruitmentDriveViewSet(viewsets.ModelViewSet):
-    queryset = RecruitmentDrive.objects.all().order_by('-drive_date')
+    queryset = (
+        RecruitmentDrive.objects
+        .select_related('department', 'program', 'batch')
+        .prefetch_related('departments', 'programs', 'batches')
+        .all()
+        .order_by('-drive_date')
+    )
     serializer_class = RecruitmentDriveSerializer
     permission_classes = TPO_PERMS
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        if params.get('department'):
+            dept_id = params['department']
+            qs = qs.filter(Q(department_id=dept_id) | Q(departments__id=dept_id))
+        if params.get('program'):
+            prog_id = params['program']
+            qs = qs.filter(Q(program_id=prog_id) | Q(programs__id=prog_id))
+        if params.get('batch'):
+            batch_id = params['batch']
+            qs = qs.filter(Q(batch_id=batch_id) | Q(batches__id=batch_id))
+        if params.get('semester_number'):
+            sem = params['semester_number']
+            sem_q = Q(semester_number=sem)
+            if str(sem).isdigit():
+                sem_q |= Q(semester_numbers__contains=[int(sem)])
+            qs = qs.filter(sem_q)
+        if params.get('status'):
+            qs = qs.filter(status=params['status'])
+        return qs.distinct()
 
 
 class PlacementApplicationViewSet(viewsets.ModelViewSet):

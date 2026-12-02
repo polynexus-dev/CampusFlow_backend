@@ -1,4 +1,5 @@
 from decimal import Decimal
+from django.contrib.auth.models import User
 from django.db import transaction
 from rest_framework import serializers as drf_serializers
 
@@ -11,6 +12,45 @@ from .models import (
     StudentFeeInvoiceItem,
     FeePayment,
 )
+
+
+def _normalize_discount_list(value):
+    """Validate and normalize a list of discount dicts: [{'type': str, 'amount': float}]."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise drf_serializers.ValidationError("discount must be a list of objects.")
+    normalized = []
+    for idx, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise drf_serializers.ValidationError(f"discount[{idx}] must be an object with 'type' and 'amount'.")
+        disc_type = (item.get("type") or "").strip()
+        if not disc_type:
+            raise drf_serializers.ValidationError(f"discount[{idx}].type is required.")
+        raw_amt = item.get("amount", item.get("amt", item.get("amunt")))
+        if raw_amt is None:
+            raise drf_serializers.ValidationError(f"discount[{idx}].amount is required.")
+        try:
+            amt = float(raw_amt)
+        except (TypeError, ValueError):
+            raise drf_serializers.ValidationError(f"discount[{idx}].amount must be a valid number.")
+        if amt < 0:
+            raise drf_serializers.ValidationError(f"discount[{idx}].amount cannot be negative.")
+        normalized.append({"type": disc_type, "amount": amt})
+    return normalized
+
+
+def _sum_discount_list(discounts):
+    """Sum amounts from a normalized or raw discount list as a Decimal."""
+    total = Decimal("0.00")
+    for entry in (discounts or []):
+        if isinstance(entry, dict):
+            raw_amt = entry.get("amount", entry.get("amt", entry.get("amunt", 0)))
+            try:
+                total += Decimal(str(raw_amt or 0))
+            except Exception:
+                pass
+    return total
 
 
 class FeeCategorySerializer(drf_serializers.ModelSerializer):
@@ -58,43 +98,14 @@ class FeeStructureSerializer(drf_serializers.ModelSerializer):
         return sum(item.amount for item in obj.items.all())
 
     def get_total_discount(self, obj):
-        total = Decimal("0.00")
-        for entry in (obj.discount or []):
-            if isinstance(entry, dict):
-                raw_amt = entry.get("amount", entry.get("amt", entry.get("amunt", 0)))
-                try:
-                    total += Decimal(str(raw_amt or 0))
-                except Exception:
-                    pass
-        return total
+        return _sum_discount_list(obj.discount)
 
     def get_net_amount(self, obj):
         net = self.get_total_amount(obj) - self.get_total_discount(obj)
         return max(Decimal("0.00"), net)
 
     def validate_discount(self, value):
-        if value is None:
-            return []
-        if not isinstance(value, list):
-            raise drf_serializers.ValidationError("discount must be a list of objects.")
-        normalized = []
-        for idx, item in enumerate(value):
-            if not isinstance(item, dict):
-                raise drf_serializers.ValidationError(f"discount[{idx}] must be an object with 'type' and 'amount'.")
-            disc_type = (item.get("type") or "").strip()
-            if not disc_type:
-                raise drf_serializers.ValidationError(f"discount[{idx}].type is required.")
-            raw_amt = item.get("amount", item.get("amt", item.get("amunt")))
-            if raw_amt is None:
-                raise drf_serializers.ValidationError(f"discount[{idx}].amount is required.")
-            try:
-                amt = float(raw_amt)
-            except (TypeError, ValueError):
-                raise drf_serializers.ValidationError(f"discount[{idx}].amount must be a valid number.")
-            if amt < 0:
-                raise drf_serializers.ValidationError(f"discount[{idx}].amount cannot be negative.")
-            normalized.append({"type": disc_type, "amount": amt})
-        return normalized
+        return _normalize_discount_list(value)
 
     def validate(self, attrs):
         request = self.context.get("request")
@@ -207,6 +218,8 @@ class StudentFeeInvoiceItemSerializer(drf_serializers.ModelSerializer):
 class StudentFeeInvoiceSerializer(drf_serializers.ModelSerializer):
     items = StudentFeeInvoiceItemSerializer(many=True, required=False)
     student_name = drf_serializers.SerializerMethodField()
+    student_id = drf_serializers.SerializerMethodField()
+    student_profile_id = drf_serializers.SerializerMethodField()
     remaining_balance = drf_serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     fee_structure = drf_serializers.PrimaryKeyRelatedField(
         queryset=FeeStructure.objects.all(),
@@ -218,15 +231,76 @@ class StudentFeeInvoiceSerializer(drf_serializers.ModelSerializer):
     class Meta:
         model = StudentFeeInvoice
         fields = [
-            "id", "student", "student_name", "fee_structure",
+            "id", "student", "student_name", "student_id", "student_profile_id", "fee_structure",
             "invoice_number", "due_date", "total_amount",
-            "discount_amount", "paid_amount", "remaining_balance",
+            "discount_amount", "discount", "paid_amount", "remaining_balance",
+            "caste_category", "admission_type",
             "status", "items", "created_at", "updated_at"
         ]
         read_only_fields = ["invoice_number", "paid_amount", "status", "created_at", "updated_at"]
+        extra_kwargs = {
+            "caste_category": {"required": False, "allow_null": True, "allow_blank": True},
+            "admission_type": {"required": False, "allow_null": True, "allow_blank": True},
+            "discount": {"required": False, "allow_null": True},
+        }
 
     def get_student_name(self, obj):
         return obj.student.get_full_name() or obj.student.username
+
+    def get_student_id(self, obj):
+        profile = getattr(obj.student, "student_profile", None)
+        return profile.student_id if profile else None
+
+    def get_student_profile_id(self, obj):
+        profile = getattr(obj.student, "student_profile", None)
+        return profile.id if profile else None
+
+    def to_internal_value(self, data):
+        mutable = data.copy() if hasattr(data, "copy") else dict(data)
+        if not mutable.get("student") and mutable.get("student_id") is not None:
+            raw_sid = mutable.get("student_id")
+            prof = (
+                StudentProfile.objects.filter(student_id=str(raw_sid)).select_related("user").first()
+                or (StudentProfile.objects.filter(pk=raw_sid).select_related("user").first() if str(raw_sid).isdigit() else None)
+            )
+            if prof:
+                mutable["student"] = prof.user_id
+            elif str(raw_sid).isdigit():
+                mutable["student"] = int(raw_sid)
+        return super().to_internal_value(mutable)
+
+    def validate_discount(self, value):
+        return _normalize_discount_list(value)
+
+    def validate(self, attrs):
+        student = attrs.get("student") or (self.instance.student if self.instance else None)
+        if student is not None:
+            student_prof = StudentProfile.objects.filter(pk=student.pk).select_related("user").first()
+            if student_prof and not User.objects.filter(pk=student.pk).exists():
+                student = student_prof.user
+        fee_structure = attrs.get("fee_structure") if "fee_structure" in attrs else (self.instance.fee_structure if self.instance else None)
+
+        if student is not None and fee_structure is not None:
+            qs = StudentFeeInvoice.objects.filter(student=student, fee_structure=fee_structure)
+            if self.instance is not None:
+                qs = qs.exclude(pk=self.instance.pk)
+            if qs.exists():
+                raise drf_serializers.ValidationError({
+                    "non_field_errors": ["An invoice for this student and fee structure already exists."]
+                })
+
+        if "discount" in attrs:
+            attrs["discount_amount"] = _sum_discount_list(attrs["discount"])
+
+        total_amount = attrs.get("total_amount", self.instance.total_amount if self.instance else Decimal("0.00"))
+        if total_amount == Decimal("0.00") and fee_structure is not None and "total_amount" not in attrs:
+            total_amount = sum((item.amount for item in fee_structure.items.all()), Decimal("0.00"))
+        discount_amount = attrs.get("discount_amount", self.instance.discount_amount if self.instance else Decimal("0.00"))
+        if discount_amount > total_amount and total_amount > Decimal("0.00"):
+            raise drf_serializers.ValidationError({
+                "discount": f"Total discount ({discount_amount}) cannot exceed total fee amount ({total_amount})."
+            })
+        return attrs
 
     @transaction.atomic
     def create(self, validated_data):
@@ -237,7 +311,37 @@ class StudentFeeInvoiceSerializer(drf_serializers.ModelSerializer):
             if student_prof:
                 validated_data['student'] = student_prof.user
 
+        req = self.context.get('request')
+        if req and not validated_data.get('admission_type') and req.data.get('admition_type'):
+            validated_data['admission_type'] = req.data.get('admition_type')
+
+        student_user = validated_data.get('student')
+        if student_user:
+            profile = getattr(student_user, 'student_profile', None)
+            if profile:
+                if not validated_data.get('caste_category') and profile.caste_category:
+                    validated_data['caste_category'] = profile.caste_category
+                if not validated_data.get('admission_type') and profile.admission_type:
+                    validated_data['admission_type'] = profile.admission_type
+
         items_data = self.context.get('request').data.get('items', []) if self.context.get('request') else []
+        fee_structure = validated_data.get('fee_structure')
+
+        if fee_structure is not None:
+            if not items_data:
+                items_data = [
+                    {"category": item.category_id, "amount": item.amount}
+                    for item in fee_structure.items.all()
+                ]
+            if not validated_data.get('total_amount'):
+                validated_data['total_amount'] = sum((Decimal(str(i["amount"])) for i in items_data), Decimal("0.00"))
+            if 'discount' not in validated_data and not validated_data.get('discount_amount'):
+                validated_data['discount'] = fee_structure.discount or []
+                validated_data['discount_amount'] = min(
+                    _sum_discount_list(validated_data['discount']),
+                    validated_data.get('total_amount') or Decimal("0.00"),
+                )
+
         invoice = StudentFeeInvoice.objects.create(**validated_data)
         for item_data in items_data:
             cat = item_data.get('category')

@@ -73,6 +73,119 @@ PREMIUM_MODULE_LABELS = {
 }
 assert set(PREMIUM_MODULE_LABELS) == PREMIUM_MODULES, "label every premium module"
 
+MODULE_CATEGORIES_TREE = [
+    {
+        "id": "academics_timetable",
+        "name": "1. ACADEMICS & TIMETABLE",
+        "icon": "GraduationCap",
+        "modules": [
+            {"code": "attendance", "name": "Attendance Tracker", "description": "Daily student classroom attendance, biometric face scans, and notifications."},
+            {"code": "exams", "name": "Examinations Control", "description": "Exam schedules, paper setting, hall allocation, and result publishing."},
+            {"code": "assignments", "name": "Assignments Upload", "description": "Coursework assignments, file attachments, and student submissions."},
+            {"code": "timetable-generation", "name": "Timetable Generation", "description": "Automated conflict-free timetable generation and draft review."},
+            {"code": "syllabus-tracker", "name": "Syllabus Tracker", "description": "Course-wise syllabus topic tracking and pace monitoring."},
+            {"code": "valuation", "name": "Digital Valuation Cockpit", "description": "On-screen digital answer-script evaluation and marksheets."},
+            {"code": "ai-valuation", "name": "AI Valuation", "description": "AI-assisted grading suggestions for descriptive answers."},
+            {"code": "at-risk-prediction", "name": "At-Risk Prediction", "description": "Early warning analytics for students at academic or attendance risk."},
+        ],
+    },
+    {
+        "id": "admissions_lifecycle",
+        "name": "2. ADMISSIONS & STUDENT LIFECYCLE",
+        "icon": "UserCheck",
+        "modules": [
+            {"code": "admissions", "name": "Admissions", "description": "Admission leads, enquiries, seat allocation, and student onboarding."},
+            {"code": "clearance", "name": "Clearance (No-Dues)", "description": "Multi-desk periodic and final-exit No-Dues clearance workflows."},
+            {"code": "scholarship", "name": "Scholarships", "description": "State and central scholarship schemes, sanctions, and disbursement tracking."},
+            {"code": "tpo", "name": "Training & Placements", "description": "Placement drives, company visits, and student job applications."},
+        ],
+    },
+    {
+        "id": "communication",
+        "name": "3. COMMUNICATION",
+        "icon": "MessageSquare",
+        "modules": [
+            {"code": "announcements", "name": "Announcements & Broadcasts", "description": "College notices and broadcasts with WhatsApp, SMS, and Email delivery."},
+            {"code": "leave", "name": "Leave Management", "description": "Staff and student leave applications and approval workflows."},
+        ],
+    },
+    {
+        "id": "finance_compliance",
+        "name": "4. FINANCE & COMPLIANCE",
+        "icon": "Wallet",
+        "modules": [
+            {"code": "fees", "name": "Fee Collection", "description": "Fee categories, structures, student invoices, discounts, and receipts."},
+            {"code": "ledger", "name": "Accounts Ledger", "description": "Financial years, chart of accounts, vouchers, and general ledger."},
+            {"code": "payroll", "name": "Payroll & Salaries", "description": "Staff salary structures, monthly payroll runs, and payslips."},
+            {"code": "compliance-center", "name": "Compliance Center (NAAC/NBA/AICTE)", "description": "NAAC, NBA SAR, NIRF, and AICTE compliance evidence and exports."},
+            {"code": "audit-portal", "name": "CA Audit Portal", "description": "Read-only Chartered Accountant portal for vouchers and audit exports."},
+        ],
+    },
+    {
+        "id": "operations_facilities",
+        "name": "5. OPERATIONS & FACILITIES",
+        "icon": "Building",
+        "modules": [
+            {"code": "bus-tracking", "name": "Real-Time Bus Tracking", "description": "College buses, routes, stops, driver assignment, trips, and live GPS tracking."},
+            {"code": "hostel", "name": "Hostel Allocations", "description": "Hostel buildings, rooms, bed allocations, and mess management."},
+            {"code": "library", "name": "Library Management", "description": "Book catalog, copies, barcode issues, returns, and overdue fines."},
+            {"code": "inventory", "name": "Inventory & Store", "description": "Campus assets, lab equipment, stock levels, and store requests."},
+        ],
+    },
+]
+
+
+def build_module_access_payload(tenant=None):
+    """Build categorized module permissions payload (categories + categories_tree) for a tenant."""
+    active_set = set(tenant.subscribed_modules or []) if tenant is not None else set()
+    categories = {}
+    categories_tree = []
+    total_active = 0
+    total_count = 0
+
+    for cat in MODULE_CATEGORIES_TREE:
+        cat_active_codes = []
+        cat_modules = []
+        for mod in cat["modules"]:
+            is_active = mod["code"] in active_set
+            total_count += 1
+            if is_active:
+                total_active += 1
+                cat_active_codes.append(mod["code"])
+            cat_modules.append({
+                "code": mod["code"],
+                "name": mod["name"],
+                "description": mod["description"],
+                "is_active": is_active,
+            })
+
+        if cat_active_codes:
+            categories[cat["name"]] = cat_active_codes
+
+        categories_tree.append({
+            "id": cat["id"],
+            "name": cat["name"],
+            "icon": cat["icon"],
+            "total_active": len(cat_active_codes),
+            "total_modules": len(cat_modules),
+            "modules": cat_modules,
+        })
+
+    payload = {
+        "active_count": total_active,
+        "total_count": total_count,
+        "categories": categories,
+        "categories_tree": categories_tree,
+    }
+    if tenant is not None:
+        payload.update({
+            "school_id": tenant.id,
+            "school_name": tenant.name,
+            "schema_name": tenant.schema_name,
+            "is_head_office": False,
+        })
+    return payload
+
 # Modules that only their one designated role may ever be granted, regardless
 # of what a College Admin submits via RoleModulePermissionView. `audit-portal`
 # is the CA's entire module namespace (see Docs/compliance_and_audit_portal_plan.md
@@ -170,7 +283,8 @@ class TenantSubscriptionView(APIView):
         return Response({
             "tenant_id": tenant.id,
             "tenant_name": tenant.name,
-            "subscribed_modules": tenant.subscribed_modules or []
+            "subscribed_modules": tenant.subscribed_modules or [],
+            **build_module_access_payload(tenant),
         })
 
     def post(self, request, tenant_id):
@@ -208,9 +322,12 @@ class ModuleCatalogView(APIView):
     permission_classes = [IsAuthenticated, IsSaaSAdmin]
 
     def get(self, request):
+        catalog = build_module_access_payload()
         return Response({
             "modules": [{"key": key, "label": label} for key, label in PREMIUM_MODULE_LABELS.items()],
             "restricted_role_modules": RESTRICTED_ROLE_MODULES,
+            "total_count": catalog["total_count"],
+            "categories_tree": catalog["categories_tree"],
         })
 
 

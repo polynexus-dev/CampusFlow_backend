@@ -16,6 +16,48 @@ class RecruitmentDrive(models.Model):
     package_lpa = models.DecimalField(max_digits=5, decimal_places=2, help_text="CTC package in Lakhs Per Annum")
     drive_date = models.DateField()
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Active')
+    department = models.ForeignKey(
+        "campusflow_app.Department",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="recruitment_drives",
+    )
+    program = models.ForeignKey(
+        "campusflow_app.Program",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="recruitment_drives",
+    )
+    batch = models.ForeignKey(
+        "campusflow_app.Batch",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="recruitment_drives",
+    )
+    semester_number = models.PositiveSmallIntegerField(null=True, blank=True)
+    departments = models.ManyToManyField(
+        "campusflow_app.Department",
+        blank=True,
+        related_name="multi_recruitment_drives",
+    )
+    programs = models.ManyToManyField(
+        "campusflow_app.Program",
+        blank=True,
+        related_name="multi_recruitment_drives",
+    )
+    batches = models.ManyToManyField(
+        "campusflow_app.Batch",
+        blank=True,
+        related_name="multi_recruitment_drives",
+    )
+    semester_numbers = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Optional list of semester numbers, e.g. [7, 8]. Empty means all semesters.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

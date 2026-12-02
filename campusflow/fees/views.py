@@ -123,7 +123,7 @@ class StudentFeeInvoiceViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         params = self.request.query_params
-        qs = StudentFeeInvoice.objects.select_related("student", "fee_structure").prefetch_related("items__category").order_by("-created_at")
+        qs = StudentFeeInvoice.objects.select_related("student", "student__student_profile", "fee_structure").prefetch_related("items__category").order_by("-created_at")
 
         if user.groups.filter(name="student").exists():
             qs = qs.filter(student=user)
@@ -196,7 +196,15 @@ class BulkGenerateInvoicesView(APIView):
             section_id=section_id,
         )
 
-        if diagnostics["matched"] == 0:
+        # Filter by caste_category and admission_type (from request or FeeStructure template)
+        caste_category = request.data.get("caste_category") or structure.caste_category
+        admission_type = request.data.get("admission_type") or structure.admission_type
+        if caste_category:
+            roster_qs = roster_qs.filter(caste_category__iexact=str(caste_category).strip())
+        if admission_type:
+            roster_qs = roster_qs.filter(admission_type__iexact=str(admission_type).strip())
+
+        if not roster_qs.exists():
             return Response(
                 {"message": "No students found matching the specified criteria."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -221,13 +229,22 @@ class BulkGenerateInvoicesView(APIView):
 
         generated = 0
         skipped = 0
+        total_amount = sum((item.amount for item in structure.items.all()), Decimal("0.00"))
+        structure_discount = sum(
+            (Decimal(str(d.get("amount", d.get("amt", d.get("amunt", 0))) or 0)) for d in (structure.discount or []) if isinstance(d, dict)),
+            Decimal("0.00"),
+        )
+        discount_amount = min(structure_discount, total_amount)
+        initial_status = (
+            StudentFeeInvoice.STATUS_PAID
+            if total_amount > 0 and discount_amount >= total_amount
+            else StudentFeeInvoice.STATUS_UNPAID
+        )
 
         for profile in roster_qs.select_related("user"):
             if StudentFeeInvoice.objects.filter(student=profile.user, fee_structure=structure).exists():
                 skipped += 1
                 continue
-
-            total_amount = sum(item.amount for item in structure.items.all())
 
             try:
                 with transaction.atomic():
@@ -236,9 +253,12 @@ class BulkGenerateInvoicesView(APIView):
                         fee_structure=structure,
                         due_date=due_date,
                         total_amount=total_amount,
-                        discount_amount=0,
+                        discount_amount=discount_amount,
+                        discount=structure.discount or [],
                         paid_amount=0,
-                        status=StudentFeeInvoice.STATUS_UNPAID
+                        status=initial_status,
+                        caste_category=profile.caste_category or structure.caste_category,
+                        admission_type=profile.admission_type or structure.admission_type,
                     )
             except IntegrityError:
                 skipped += 1

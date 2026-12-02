@@ -43,7 +43,7 @@ class SubmissionListCreateView(APIView):
                 "student_username": s.student.username,
                 "student_name": s.student.get_full_name() or s.student.username,
                 "submitted_at": s.submitted_at.isoformat(),
-                "attachment": s.attachment.url if s.attachment else None,
+                "attachment": request.build_absolute_uri(s.attachment.url) if s.attachment else None,
                 "text_submission": s.text_submission,
                 "grade": s.grade,
                 "marks_obtained": str(s.marks_obtained) if s.marks_obtained is not None else None,
