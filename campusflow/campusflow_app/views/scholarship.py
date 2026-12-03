@@ -1,16 +1,27 @@
 from rest_framework import viewsets
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAuthenticated
 
 from ..demo_guard import IsNotDemoTenant
 from ..models.scholarship import StateScholarshipScheme, StudentScholarshipRecord
 from ..serializers import StateScholarshipSchemeSerializer, StudentScholarshipRecordSerializer
-from ..permissions import RequiresModule
+from ..permissions import RequiresModule, get_user_group
+
+
+class IsScholarshipManagerOrStudentReadOnly(BasePermission):
+    """Students can view (GET) their own scholarship tracking; only staff can write."""
+    message = "Students have read-only access to scholarship records."
+
+    def has_permission(self, request, view):
+        if request.method in SAFE_METHODS:
+            return True
+        return not (hasattr(request.user, "student_profile") or get_user_group(request.user) == "student")
+
 
 # No hardcoded admin check: gated purely by the 'scholarship' module (see
 # permissions.NON_TEACHING_STAFF_ROLES), so a dedicated Scholarship Officer
 # can maintain the scheme catalog and reconcile student records without
 # being a College Admin.
-SCHOLARSHIP_PERMS = [IsAuthenticated, IsNotDemoTenant, RequiresModule("scholarship")]
+SCHOLARSHIP_PERMS = [IsAuthenticated, IsNotDemoTenant, RequiresModule("scholarship"), IsScholarshipManagerOrStudentReadOnly]
 
 
 class StateScholarshipSchemeViewSet(viewsets.ModelViewSet):
@@ -33,11 +44,15 @@ class StudentScholarshipRecordViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
-        student = self.request.query_params.get("student")
+        user = self.request.user
+        if hasattr(user, "student_profile") or get_user_group(user) == "student":
+            qs = qs.filter(student=user)
+        else:
+            student = self.request.query_params.get("student")
+            if student:
+                qs = qs.filter(student_id=student)
         financial_year = self.request.query_params.get("financial_year")
         scheme = self.request.query_params.get("scheme")
-        if student:
-            qs = qs.filter(student_id=student)
         if financial_year:
             qs = qs.filter(financial_year_id=financial_year)
         if scheme:

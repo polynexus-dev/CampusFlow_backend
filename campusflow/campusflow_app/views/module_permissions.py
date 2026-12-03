@@ -11,7 +11,7 @@ from campusflow_app.services.rbac import ACTIONS, module_actions_for
 
 # Default modules hierarchy list for validation
 ALL_ERP_MODULES = [
-    "management", "administrator", "department", "room", "staff",
+    "management", "administrator", "principal", "department", "room", "staff",
     "student", "attendance", "schedule", "leave", "payroll",
     "exams", "analytics", "announcements", "audit-logs", "assignments",
     "fees", "bus-tracking", "hostel", "tpo", "library", "inventory", "valuation", "ai-valuation",
@@ -26,6 +26,8 @@ ALL_ERP_MODULES = [
     # premium. Certificates are daily office work, and LMS + rubrics are
     # table stakes that are bundled into the per-student price.
     "certificates", "lms", "rubrics",
+    # Controls & Settings
+    "module-permissions", "permission-billing", "subscription-billing", "settings",
 ]
 
 # Single shared definition — this used to be defined three times inline
@@ -75,61 +77,88 @@ assert set(PREMIUM_MODULE_LABELS) == PREMIUM_MODULES, "label every premium modul
 
 MODULE_CATEGORIES_TREE = [
     {
-        "id": "academics_timetable",
-        "name": "1. ACADEMICS & TIMETABLE",
-        "icon": "GraduationCap",
+        "id": "user_directories",
+        "name": "User Directories",
+        "icon": "Users",
         "modules": [
-            {"code": "attendance", "name": "Attendance Tracker", "description": "Daily student classroom attendance, biometric face scans, and notifications."},
-            {"code": "exams", "name": "Examinations Control", "description": "Exam schedules, paper setting, hall allocation, and result publishing."},
-            {"code": "assignments", "name": "Assignments Upload", "description": "Coursework assignments, file attachments, and student submissions."},
+            {"code": "management", "name": "Management", "description": "College management accounts and governance."},
+            {"code": "administrator", "name": "Administrator", "description": "College administrator accounts and system access."},
+            {"code": "principal", "name": "Principal", "description": "Principal directory and institutional oversight."},
+            {"code": "staff", "name": "Staff", "description": "Teaching and non-teaching staff directory."},
+            {"code": "student", "name": "Student", "description": "Student directory, profiles, and enrollment records."},
+        ],
+    },
+    {
+        "id": "academic_settings",
+        "name": "Academic Settings",
+        "icon": "Layers",
+        "modules": [
+            {"code": "academics", "name": "Academic Year", "description": "Academic years, terms, programs, batches, and sections."},
+            {"code": "curriculum", "name": "Curriculum", "description": "Regulations, courses, and curriculum structure."},
+            {"code": "department", "name": "Department", "description": "Academic departments and HOD assignments."},
+            {"code": "room", "name": "Room", "description": "Classrooms, labs, and campus room directory."},
+            {"code": "exams", "name": "Examinations", "description": "Exam schedules, paper setting, hall allocation, and results."},
+            {"code": "syllabus-tracker", "name": "Syllabus", "description": "Course-wise syllabus topic tracking and pace monitoring."},
+            {"code": "assignments", "name": "Assignments", "description": "Coursework assignments, file attachments, and submissions."},
+            {"code": "lms", "name": "Learning Content", "description": "Course modules and digital learning resources."},
+            {"code": "rubrics", "name": "Rubrics", "description": "Assessment rubrics and structured grading criteria."},
+        ],
+    },
+    {
+        "id": "daily_operations",
+        "name": "Daily Operations",
+        "icon": "Clock",
+        "modules": [
+            {"code": "attendance", "name": "Attendance", "description": "Daily classroom attendance, biometric face scans, and geofencing."},
+            {"code": "schedule", "name": "Schedule", "description": "Class timetables, daily periods, and substitutions."},
             {"code": "timetable-generation", "name": "Timetable Generation", "description": "Automated conflict-free timetable generation and draft review."},
-            {"code": "syllabus-tracker", "name": "Syllabus Tracker", "description": "Course-wise syllabus topic tracking and pace monitoring."},
-            {"code": "valuation", "name": "Digital Valuation Cockpit", "description": "On-screen digital answer-script evaluation and marksheets."},
-            {"code": "ai-valuation", "name": "AI Valuation", "description": "AI-assisted grading suggestions for descriptive answers."},
-            {"code": "at-risk-prediction", "name": "At-Risk Prediction", "description": "Early warning analytics for students at academic or attendance risk."},
-        ],
-    },
-    {
-        "id": "admissions_lifecycle",
-        "name": "2. ADMISSIONS & STUDENT LIFECYCLE",
-        "icon": "UserCheck",
-        "modules": [
-            {"code": "admissions", "name": "Admissions", "description": "Admission leads, enquiries, seat allocation, and student onboarding."},
-            {"code": "clearance", "name": "Clearance (No-Dues)", "description": "Multi-desk periodic and final-exit No-Dues clearance workflows."},
-            {"code": "scholarship", "name": "Scholarships", "description": "State and central scholarship schemes, sanctions, and disbursement tracking."},
-            {"code": "tpo", "name": "Training & Placements", "description": "Placement drives, company visits, and student job applications."},
-        ],
-    },
-    {
-        "id": "communication",
-        "name": "3. COMMUNICATION",
-        "icon": "MessageSquare",
-        "modules": [
-            {"code": "announcements", "name": "Announcements & Broadcasts", "description": "College notices and broadcasts with WhatsApp, SMS, and Email delivery."},
-            {"code": "leave", "name": "Leave Management", "description": "Staff and student leave applications and approval workflows."},
-        ],
-    },
-    {
-        "id": "finance_compliance",
-        "name": "4. FINANCE & COMPLIANCE",
-        "icon": "Wallet",
-        "modules": [
-            {"code": "fees", "name": "Fee Collection", "description": "Fee categories, structures, student invoices, discounts, and receipts."},
-            {"code": "ledger", "name": "Accounts Ledger", "description": "Financial years, chart of accounts, vouchers, and general ledger."},
+            {"code": "leave", "name": "Leave Management", "description": "Staff and student leave applications and approvals."},
             {"code": "payroll", "name": "Payroll & Salaries", "description": "Staff salary structures, monthly payroll runs, and payslips."},
-            {"code": "compliance-center", "name": "Compliance Center (NAAC/NBA/AICTE)", "description": "NAAC, NBA SAR, NIRF, and AICTE compliance evidence and exports."},
-            {"code": "audit-portal", "name": "CA Audit Portal", "description": "Read-only Chartered Accountant portal for vouchers and audit exports."},
         ],
     },
     {
-        "id": "operations_facilities",
-        "name": "5. OPERATIONS & FACILITIES",
-        "icon": "Building",
+        "id": "campus_erp",
+        "name": "Campus ERP",
+        "icon": "Building2",
         "modules": [
-            {"code": "bus-tracking", "name": "Real-Time Bus Tracking", "description": "College buses, routes, stops, driver assignment, trips, and live GPS tracking."},
-            {"code": "hostel", "name": "Hostel Allocations", "description": "Hostel buildings, rooms, bed allocations, and mess management."},
-            {"code": "library", "name": "Library Management", "description": "Book catalog, copies, barcode issues, returns, and overdue fines."},
+            {"code": "fees", "name": "Fees & Collections", "description": "Fee categories, structures, invoices, discounts, and receipts."},
+            {"code": "scholarship", "name": "Scholarships", "description": "State and central scholarship schemes and disbursement tracking."},
+            {"code": "clearance", "name": "Clearance (No-Dues)", "description": "Multi-desk periodic and final-exit No-Dues clearance workflows."},
+            {"code": "certificates", "name": "Certificates", "description": "Bonafide, transfer, and character certificate generation."},
+            {"code": "bus-tracking", "name": "Real-Time Bus Tracking", "description": "College buses, routes, stops, trips, and live GPS tracking."},
+            {"code": "hostel", "name": "Hostel Allocations", "description": "Hostel buildings, rooms, bed allocations, and mess."},
+            {"code": "ledger", "name": "Financial Ledger", "description": "Financial years, chart of accounts, vouchers, and general ledger."},
+            {"code": "tpo", "name": "Placements", "description": "Recruitment drives, company visits, and student applications."},
+            {"code": "admissions", "name": "Admissions", "description": "Admission leads, enquiries, and student onboarding."},
+            {"code": "library", "name": "Library Management", "description": "Book catalog, copies, barcode issues, returns, and fines."},
             {"code": "inventory", "name": "Inventory & Store", "description": "Campus assets, lab equipment, stock levels, and store requests."},
+            {"code": "valuation", "name": "Digital Valuation", "description": "On-screen digital answer-script evaluation and marksheets."},
+            {"code": "ai-valuation", "name": "AI Valuation", "description": "AI-assisted grading suggestions for descriptive answers."},
+            {"code": "at-risk-prediction", "name": "AI-Risk Students", "description": "Early warning analytics for students at academic or attendance risk."},
+            {"code": "transcript", "name": "Student Transcripts", "description": "SGPA/CGPA computation and official transcripts."},
+        ],
+    },
+    {
+        "id": "compliance_accreditation",
+        "name": "Compliance & Accreditation",
+        "icon": "ShieldCheck",
+        "modules": [
+            {"code": "compliance-center", "name": "Compliance Center", "description": "NAAC, NBA SAR, NIRF, and AICTE compliance evidence and exports."},
+            {"code": "audit-portal", "name": "CA Engagement", "description": "Read-only Chartered Accountant portal for vouchers and audit exports."},
+        ],
+    },
+    {
+        "id": "controls_settings",
+        "name": "Controls & Settings",
+        "icon": "Settings",
+        "modules": [
+            {"code": "announcements", "name": "Announcements", "description": "College notices and broadcasts via WhatsApp, SMS, and Email."},
+            {"code": "analytics", "name": "Analytics", "description": "Institutional KPIs, attendance trends, and department performance."},
+            {"code": "audit-logs", "name": "Audit Logs", "description": "System-wide activity and security audit trail."},
+            {"code": "module-permissions", "name": "Module Permissions", "description": "Role-based module access assignment."},
+            {"code": "permission-billing", "name": "Permission & Billing", "description": "Module permission and billing controls."},
+            {"code": "subscription-billing", "name": "Subscription Billing", "description": "Tenant subscription plans, invoices, and billing cycle."},
+            {"code": "settings", "name": "Settings", "description": "College profile, academic rules, and general settings."},
         ],
     },
 ]
@@ -156,6 +185,7 @@ def build_module_access_payload(tenant=None):
                 "code": mod["code"],
                 "name": mod["name"],
                 "description": mod["description"],
+                "is_premium": mod["code"] in PREMIUM_MODULES,
                 "is_active": is_active,
             })
 
@@ -254,7 +284,7 @@ ROLE_DEFAULT_MODULES = {
     "student": [
         "dashboard", "attendance", "schedule", "settings", "exams", "announcements",
         "assignments", "fees", "bus-tracking", "hostel", "tpo", "library", "transcript", "clearance",
-        "certificates", "lms", "rubrics"
+        "certificates", "lms", "rubrics", "scholarship"
     ],
     # CA is deliberately never given anything beyond its own read-only report
     # namespace — no fees/payroll/inventory, so there's nothing to accidentally
