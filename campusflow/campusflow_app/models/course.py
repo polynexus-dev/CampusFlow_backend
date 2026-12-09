@@ -65,6 +65,12 @@ class Course(models.Model):
     lecture_hours = models.PositiveSmallIntegerField(default=0)
     tutorial_hours = models.PositiveSmallIntegerField(default=0)
     practical_hours = models.PositiveSmallIntegerField(default=0)
+    cce_marks = models.PositiveSmallIntegerField(default=0)
+    end_sem_marks = models.PositiveSmallIntegerField(default=0)
+    term_work_marks = models.PositiveSmallIntegerField(default=0)
+    practical_marks = models.PositiveSmallIntegerField(default=0)
+    oral_marks = models.PositiveSmallIntegerField(default=0)
+    total_marks = models.PositiveSmallIntegerField(default=0)
     is_credit_bearing = models.BooleanField(
         default=True,
         help_text="False for audit and mandatory non-credit courses, which are excluded from SGPA.",

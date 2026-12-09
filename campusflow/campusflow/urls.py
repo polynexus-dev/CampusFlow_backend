@@ -56,6 +56,8 @@ urlpatterns = [
 
     path('', include('campusflow_app.urls')),
     path('api/', include('campusflow_app.urls')),
+    path('', include('syllabus.urls')),
+    path('api/', include('syllabus.urls')),
 ]
 
 if settings.DEBUG:

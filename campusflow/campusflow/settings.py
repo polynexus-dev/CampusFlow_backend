@@ -184,6 +184,7 @@ TENANT_APPS = [
     "bus",
     "fees",
     "clearance",
+    "syllabus",
 ]
 
 # INSTALLED_APPS is the union of SHARED + TENANT (no duplicates)
