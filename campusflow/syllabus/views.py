@@ -12,6 +12,7 @@ import re
 
 from django.db import transaction
 from django.db.models import Count, Q, Sum
+from django.utils.dateparse import parse_date
 from openpyxl import load_workbook
 from rest_framework import status, viewsets
 from rest_framework.parsers import MultiPartParser, FormParser
@@ -21,24 +22,34 @@ from rest_framework.views import APIView
 
 from .models import (
     Course,
+    CourseOffering,
     CourseOutcome,
     Department,
     POCOMapping,
     Program,
     ProgramOutcome,
     Regulation,
+    SyllabusCoverageEntry,
     SyllabusTopic,
 )
 from .serializers import (
     COPOMappingSerializer,
+    CourseOfferingCoverageSerializer,
     CourseOutcomeSerializer,
     CourseSerializer,
     MATRIX_PO_COLS,
     ProgramOutcomeSerializer,
     ProgramSummarySerializer,
     SyllabusUnitSerializer,
+    compute_offering_pace,
 )
-from campusflow_app.permissions import IsFacultyOrAbove, RequiresModule
+from campusflow_app.permissions import (
+    IsFacultyOrAbove,
+    IsHMOrAbove,
+    RequiresModule,
+    is_college_admin,
+    is_hm_or_above,
+)
 
 
 class IsCurriculumEditorOrReadOnly(BasePermission):
@@ -1081,3 +1092,301 @@ class CurriculumCoursePOSummaryView(APIView):
                 "overall_avg": round(sum(all_vals) / len(all_vals), 2) if all_vals else 0.0,
             })
         return Response(rows, status=status.HTTP_200_OK)
+
+
+def _serialize_offering(offering, include_pace=True):
+    return CourseOfferingCoverageSerializer(offering, context={"include_pace": include_pace}).data
+
+
+def _resolve_offering_for_course(user, course_id, offering_id=None):
+    if offering_id:
+        return CourseOffering.objects.select_related("course", "term", "batch", "section").filter(
+            pk=offering_id, course_id=course_id
+        ).first()
+
+    qs = CourseOffering.objects.select_related("course", "term", "batch", "section").filter(
+        course_id=course_id, is_active=True
+    )
+    offering = qs.filter(faculty=user, term__is_current=True).first()
+    if offering:
+        return offering
+    offering = qs.filter(faculty=user).first()
+    if offering:
+        return offering
+    return qs.filter(term__is_current=True).first() or qs.first()
+
+
+class MyOfferingsForCoverageView(APIView):
+    """GET /api/syllabus-coverage/my-offerings/"""
+    permission_classes = [IsAuthenticated, IsFacultyOrAbove, RequiresModule("syllabus-tracker")]
+
+    def get(self, request):
+        offerings = list(
+            CourseOffering.objects
+            .filter(faculty=request.user, is_active=True, term__is_current=True)
+            .select_related("course", "term", "batch", "section", "faculty")
+            .order_by("course__course_code")
+        )
+        if not offerings:
+            offerings = list(
+                CourseOffering.objects
+                .filter(faculty=request.user, is_active=True)
+                .select_related("course", "term", "batch", "section", "faculty")
+                .order_by("course__course_code")
+            )
+        serialized = [_serialize_offering(o) for o in offerings]
+        return Response({"offerings": serialized, "results": serialized}, status=status.HTTP_200_OK)
+
+
+class OfferingCoverageChecklistView(APIView):
+    """GET/POST /api/syllabus-coverage/offerings/<offering_id>/"""
+    permission_classes = [IsAuthenticated, IsFacultyOrAbove, RequiresModule("syllabus-tracker")]
+
+    def _get_offering_or_403(self, request, offering_id):
+        try:
+            offering = CourseOffering.objects.select_related("course", "term", "batch", "section", "faculty").get(pk=offering_id)
+        except CourseOffering.DoesNotExist:
+            return None, Response({"error": "Course offering not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if offering.faculty_id != request.user.id and not is_hm_or_above(request.user):
+            return None, Response(
+                {"error": "You can only view or update coverage for your own course offerings."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return offering, None
+
+    def get(self, request, offering_id):
+        offering, error = self._get_offering_or_403(request, offering_id)
+        if error:
+            return error
+
+        entries_by_topic = {e.topic_id: e for e in SyllabusCoverageEntry.objects.filter(offering=offering)}
+        topics = SyllabusTopic.objects.filter(course_id=offering.course_id).order_by("order", "name")
+        rows = [
+            {
+                "topic_id": topic.id,
+                "topic_name": topic.name,
+                "topic_order": topic.order,
+                "status": entries_by_topic[topic.id].status if topic.id in entries_by_topic else SyllabusCoverageEntry.STATUS_NOT_STARTED,
+                "covered_on": entries_by_topic[topic.id].covered_on.isoformat() if topic.id in entries_by_topic and entries_by_topic[topic.id].covered_on else None,
+                "remarks": entries_by_topic[topic.id].remarks if topic.id in entries_by_topic else "",
+                "updated_at": entries_by_topic[topic.id].updated_at.isoformat() if topic.id in entries_by_topic else None,
+            }
+            for topic in topics
+        ]
+        return Response({
+            "offering": _serialize_offering(offering, include_pace=False),
+            "pace": compute_offering_pace(offering),
+            "topics": rows,
+        }, status=status.HTTP_200_OK)
+
+    def post(self, request, offering_id):
+        offering, error = self._get_offering_or_403(request, offering_id)
+        if error:
+            return error
+
+        topic_id = request.data.get("topic_id")
+        new_status = request.data.get("status")
+        covered_on = request.data.get("covered_on")
+        remarks = request.data.get("remarks", "")
+
+        if not topic_id or not new_status:
+            return Response({"error": "topic_id and status are required."}, status=status.HTTP_400_BAD_REQUEST)
+        if new_status not in dict(SyllabusCoverageEntry.STATUS_CHOICES):
+            return Response({"error": "Invalid status."}, status=status.HTTP_400_BAD_REQUEST)
+
+        parsed_covered_on = None
+        if covered_on:
+            parsed_covered_on = parse_date(covered_on)
+            if parsed_covered_on is None:
+                return Response({"error": "covered_on must be a valid date (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            topic = SyllabusTopic.objects.get(pk=topic_id, course_id=offering.course_id)
+        except SyllabusTopic.DoesNotExist:
+            return Response({"error": "This topic does not belong to the offering's course."}, status=status.HTTP_400_BAD_REQUEST)
+
+        entry, _ = SyllabusCoverageEntry.objects.update_or_create(
+            offering=offering, topic=topic,
+            defaults={
+                "status": new_status,
+                "covered_on": parsed_covered_on,
+                "remarks": remarks,
+                "updated_by": request.user,
+            },
+        )
+        return Response({
+            "topic_id": topic.id,
+            "status": entry.status,
+            "covered_on": entry.covered_on.isoformat() if entry.covered_on else None,
+            "remarks": entry.remarks,
+            "pace": compute_offering_pace(offering),
+        }, status=status.HTTP_200_OK)
+
+
+class HODOfferingCoverageListView(APIView):
+    """GET /api/syllabus-coverage/department-offerings/?term_id="""
+    permission_classes = [IsAuthenticated, IsHMOrAbove, RequiresModule("syllabus-tracker")]
+
+    def get(self, request):
+        qs = CourseOffering.objects.filter(is_active=True).select_related("course", "term", "batch", "section", "faculty")
+        if not is_college_admin(request.user):
+            departments = getattr(request.user, "departments_led", None)
+            dept_ids = list(departments.values_list("id", flat=True)) if departments is not None else []
+            qs = qs.filter(course__department_id__in=dept_ids)
+
+        term_id = request.query_params.get("term_id")
+        qs = qs.filter(term_id=term_id) if term_id else qs.filter(term__is_current=True)
+        offerings = qs.order_by("course__course_code")
+        return Response({"offerings": [_serialize_offering(o) for o in offerings]}, status=status.HTTP_200_OK)
+
+
+class SyllabusTrackerTopicsView(APIView):
+    """
+    GET /api/syllabus-tracker/?course_id=<id>&offering_id=<optional>
+    - With course_id: returns syllabus topics for that course with completion status.
+    - Without course_id: returns course-wise syllabus coverage summary (filterable by program_code, semester).
+    """
+    permission_classes = [IsAuthenticated, IsFacultyOrAbove, RequiresModule("syllabus-tracker")]
+
+    def get(self, request):
+        course_id = request.query_params.get("course_id")
+        offering_id = request.query_params.get("offering_id")
+        if not course_id:
+            qs = (
+                Course.objects
+                .select_related("regulation", "regulation__program")
+                .annotate(total_topics=Count("syllabus_topics", distinct=True))
+                .filter(total_topics__gt=0)
+                .order_by("regulation__program__code", "semester_number", "course_code")
+            )
+            params = request.query_params
+            if params.get("program_code"):
+                qs = qs.filter(regulation__program__code__iexact=params["program_code"].strip())
+            if params.get("semester"):
+                qs = qs.filter(semester_number=params["semester"])
+
+            covered_by_course = dict(
+                SyllabusCoverageEntry.objects
+                .filter(status=SyllabusCoverageEntry.STATUS_COVERED)
+                .values("topic__course_id")
+                .annotate(cnt=Count("topic_id", distinct=True))
+                .values_list("topic__course_id", "cnt")
+            )
+            courses_summary = []
+            for c in qs:
+                covered = covered_by_course.get(c.id, 0)
+                pct = round((covered / c.total_topics) * 100, 1) if c.total_topics else 0.0
+                courses_summary.append({
+                    "course_id": c.id,
+                    "program_code": c.regulation.program.code if c.regulation_id else None,
+                    "regulation": c.regulation.code if c.regulation_id else None,
+                    "semester": c.semester_number,
+                    "course_code": c.course_code,
+                    "course_name": c.course_name,
+                    "total_topics": c.total_topics,
+                    "covered_topics": covered,
+                    "coverage_percentage": pct,
+                })
+            return Response({"courses": courses_summary, "results": courses_summary}, status=status.HTTP_200_OK)
+
+        offering = _resolve_offering_for_course(request.user, course_id, offering_id=offering_id)
+        entries_by_topic = (
+            {e.topic_id: e for e in SyllabusCoverageEntry.objects.filter(offering=offering)}
+            if offering else {}
+        )
+        topics = SyllabusTopic.objects.filter(course_id=course_id).order_by("order", "name")
+        results = []
+        for topic in topics:
+            entry = entries_by_topic.get(topic.id)
+            topic_status = entry.status if entry else SyllabusCoverageEntry.STATUS_NOT_STARTED
+            is_completed = topic_status == SyllabusCoverageEntry.STATUS_COVERED
+            completion_date = entry.covered_on.isoformat() if entry and entry.covered_on else None
+            results.append({
+                "id": topic.id,
+                "topic_id": topic.id,
+                "name": topic.name,
+                "topic_name": topic.name,
+                "order": topic.order,
+                "is_completed": is_completed,
+                "status": topic_status,
+                "completion_date": completion_date,
+                "covered_on": completion_date,
+                "remarks": entry.remarks if entry else "",
+            })
+        return Response({
+            "course_id": int(course_id) if str(course_id).isdigit() else course_id,
+            "offering_id": offering.id if offering else None,
+            "topics": results,
+            "results": results,
+        }, status=status.HTTP_200_OK)
+
+
+class SyllabusTrackerUpdateView(APIView):
+    """POST /api/syllabus-tracker/update/"""
+    permission_classes = [IsAuthenticated, IsFacultyOrAbove, RequiresModule("syllabus-tracker")]
+
+    def post(self, request):
+        topic_id = request.data.get("topic_id")
+        is_completed = request.data.get("is_completed")
+        completion_date = request.data.get("completion_date") or request.data.get("covered_on")
+        offering_id = request.data.get("offering_id")
+        remarks = request.data.get("remarks", "")
+
+        if not topic_id:
+            return Response({"error": "topic_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            topic = SyllabusTopic.objects.get(pk=topic_id)
+        except SyllabusTopic.DoesNotExist:
+            return Response({"error": "Syllabus topic not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        offering = _resolve_offering_for_course(request.user, topic.course_id, offering_id=offering_id)
+        if not offering:
+            return Response(
+                {"error": "No active course offering found for this topic's course."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if offering.faculty_id != request.user.id and not is_hm_or_above(request.user):
+            return Response(
+                {"error": "You can only update coverage for your own course offerings."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        new_status = request.data.get("status")
+        if new_status not in dict(SyllabusCoverageEntry.STATUS_CHOICES):
+            new_status = (
+                SyllabusCoverageEntry.STATUS_COVERED
+                if bool(is_completed)
+                else SyllabusCoverageEntry.STATUS_NOT_STARTED
+            )
+
+        parsed_date = None
+        if completion_date:
+            parsed_date = parse_date(str(completion_date))
+            if parsed_date is None:
+                return Response({"error": "completion_date must be YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
+        elif new_status == SyllabusCoverageEntry.STATUS_COVERED:
+            parsed_date = date.today()
+
+        entry, _ = SyllabusCoverageEntry.objects.update_or_create(
+            offering=offering,
+            topic=topic,
+            defaults={
+                "status": new_status,
+                "covered_on": parsed_date,
+                "remarks": remarks,
+                "updated_by": request.user,
+            },
+        )
+        return Response({
+            "id": topic.id,
+            "topic_id": topic.id,
+            "offering_id": offering.id,
+            "status": entry.status,
+            "is_completed": entry.status == SyllabusCoverageEntry.STATUS_COVERED,
+            "completion_date": entry.covered_on.isoformat() if entry.covered_on else None,
+            "remarks": entry.remarks,
+            "pace": compute_offering_pace(offering),
+        }, status=status.HTTP_200_OK)

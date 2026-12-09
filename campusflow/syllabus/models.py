@@ -2,11 +2,13 @@
 
 from campusflow_app.models import (  # noqa: F401
     Course,
+    CourseOffering,
     CourseOutcome,
     Department,
     POCOMapping,
     Program,
     ProgramOutcome,
     Regulation,
+    SyllabusCoverageEntry,
     SyllabusTopic,
 )

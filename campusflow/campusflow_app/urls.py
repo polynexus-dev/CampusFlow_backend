@@ -166,10 +166,6 @@ from campusflow_app.views.result import StudentExamResultViewSet, ExamClassStats
 from campusflow_app.views.result_correction import (
     ResultCorrectionRequestCreateView, HMCorrectionRequestListView, MyCorrectionRequestListView, HMCorrectionRequestActionView,
 )
-from campusflow_app.views.syllabus_coverage import (
-    MyOfferingsForCoverageView, OfferingCoverageChecklistView, HODOfferingCoverageListView,
-    SyllabusTrackerTopicsView, SyllabusTrackerUpdateView,
-)
 from campusflow_app.views.compliance import (
     ComplianceCertificateTypeViewSet, ComplianceCertificateViewSet,
     AISHEAnnualReturnView, AICTEDisclosureView, NAACExtendedProfileView,
@@ -648,12 +644,6 @@ urlpatterns = [
     path('results/corrections/list/', HMCorrectionRequestListView.as_view(), name='result-correction-list'),
     path('results/corrections/mine/', MyCorrectionRequestListView.as_view(), name='result-correction-mine'),
     path('results/corrections/<int:pk>/action/', HMCorrectionRequestActionView.as_view(), name='result-correction-action'),
-
-    path('syllabus-coverage/my-offerings/', MyOfferingsForCoverageView.as_view(), name='syllabus-coverage-my-offerings'),
-    path('syllabus-coverage/offerings/<int:offering_id>/', OfferingCoverageChecklistView.as_view(), name='syllabus-coverage-checklist'),
-    path('syllabus-coverage/department-offerings/', HODOfferingCoverageListView.as_view(), name='syllabus-coverage-department'),
-    path('syllabus-tracker/', SyllabusTrackerTopicsView.as_view(), name='syllabus-tracker-topics'),
-    path('syllabus-tracker/update/', SyllabusTrackerUpdateView.as_view(), name='syllabus-tracker-update'),
 
     # ── Parent / Guardian Endpoints ──
     path('parent/children/', ParentChildrenListView.as_view(), name='parent-children-list'),

@@ -16,14 +16,15 @@ import io
 from datetime import date
 
 from django.db import connection
-from django.db.models import Q
+from django.db.models import Q, Sum
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt
 
 from ..models.compliance import AccreditationCriterion
-from ..models.outcomes import POCOMapping, ProgramOutcome
+from ..models.course import Course
+from ..models.outcomes import CourseOutcome, POCOMapping, ProgramOutcome
 from ..models.profile import StudentProfile, TeachingStaffProfile
 from .outcome_attainment import compute_program_outcome_attainment
 
@@ -79,12 +80,21 @@ def _title_page(document, program, financial_year):
 
 
 def _program_particulars_section(document, program):
-    document.add_heading("Program Particulars", level=1)
+    document.add_heading("Program Particulars & Curriculum Totals", level=1)
 
     total_students = StudentProfile.objects.filter(program=program).count()
     total_faculty = TeachingStaffProfile.objects.filter(department=program.department).count()
     ratio = round(total_students / total_faculty, 2) if total_faculty else None
     regulations = list(program.regulations.order_by("-effective_from_year").values_list("code", flat=True))
+
+    courses_qs = Course.objects.filter(regulation__program=program)
+    total_courses = courses_qs.count()
+    total_course_credits = courses_qs.aggregate(total=Sum("credits"))["total"] or 0
+    total_cos = CourseOutcome.objects.filter(course__regulation__program=program).count()
+    total_pos = ProgramOutcome.objects.filter(program=program, kind="po").count()
+    total_psos = ProgramOutcome.objects.filter(program=program, kind="pso").count()
+    total_peos = ProgramOutcome.objects.filter(program=program, kind="peo").count()
+    total_mappings = POCOMapping.objects.filter(course_outcome__course__regulation__program=program).count()
 
     _add_table(
         document,
@@ -98,6 +108,11 @@ def _program_particulars_section(document, program):
             ["Total Students Enrolled", total_students],
             ["Total Teaching Faculty", total_faculty],
             ["Student : Faculty Ratio", f"{ratio}:1" if ratio else "—"],
+            ["Total Courses", total_courses],
+            ["Total Course Credits (Sum)", float(total_course_credits)],
+            ["Total Course Outcomes (COs)", total_cos],
+            ["Program Outcomes (PO / PSO / PEO)", f"{total_pos} POs, {total_psos} PSOs, {total_peos} PEOs"],
+            ["Total CO-PO Mappings", total_mappings],
         ],
     )
     document.add_paragraph()
@@ -161,13 +176,43 @@ def _criteria_section(document, program, financial_year):
 def _co_po_matrix_section(document, program):
     document.add_heading("CO-PO Articulation Matrix", level=1)
 
-    mappings = (
+    mappings = list(
         POCOMapping.objects
         .filter(course_outcome__course__regulation__program=program)
         .select_related("course_outcome__course", "program_outcome")
         .order_by("course_outcome__course__course_code", "course_outcome__code", "program_outcome__code")
     )
     if mappings:
+        from collections import defaultdict
+        course_stats = defaultdict(lambda: {"name": "", "cos": set(), "vals": []})
+        for m in mappings:
+            c = m.course_outcome.course
+            entry = course_stats[c.course_code]
+            entry["name"] = c.course_name
+            entry["cos"].add(m.course_outcome_id)
+            entry["vals"].append(m.strength)
+
+        document.add_paragraph(
+            f"Summary: {len(course_stats)} courses, "
+            f"{sum(len(v['cos']) for v in course_stats.values())} mapped COs, "
+            f"{len(mappings)} total CO-PO mappings."
+        )
+        _add_table(
+            document,
+            ["Course Code", "Course Name", "Mapped COs", "Total Mappings", "Avg Strength"],
+            [
+                [
+                    code,
+                    info["name"],
+                    len(info["cos"]),
+                    len(info["vals"]),
+                    round(sum(info["vals"]) / len(info["vals"]), 2),
+                ]
+                for code, info in sorted(course_stats.items())
+            ],
+        )
+        document.add_paragraph()
+        document.add_heading("Detailed CO-PO Mapping Table", level=2)
         _add_table(
             document,
             ["Course", "Course Outcome", "Program Outcome", "Correlation Strength"],

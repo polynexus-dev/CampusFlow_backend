@@ -1,14 +1,18 @@
 """DRF Serializers for the Syllabus & NBA Curriculum app."""
 
+from datetime import date
+
 from django.db.models import Count, Sum
 from rest_framework import serializers
 
 from .models import (
     Course,
+    CourseOffering,
     CourseOutcome,
     POCOMapping,
     Program,
     ProgramOutcome,
+    SyllabusCoverageEntry,
     SyllabusTopic,
 )
 
@@ -281,3 +285,87 @@ class COPOMappingSerializer(serializers.ModelSerializer):
     def get_regulation(self, obj):
         reg = obj.course_outcome.course.regulation
         return reg.code if reg else None
+
+
+def compute_offering_pace(offering):
+    topics_total = SyllabusTopic.objects.filter(course_id=offering.course_id).count()
+    entries = SyllabusCoverageEntry.objects.filter(offering=offering)
+    topics_covered = entries.filter(status=SyllabusCoverageEntry.STATUS_COVERED).count()
+    topics_in_progress = entries.filter(status=SyllabusCoverageEntry.STATUS_IN_PROGRESS).count()
+
+    coverage_pct = round((topics_covered / topics_total) * 100, 1) if topics_total else 0.0
+
+    term = getattr(offering, "term", None)
+    if term and term.start_date and term.end_date:
+        total_days = (term.end_date - term.start_date).days
+        elapsed_days = (date.today() - term.start_date).days
+        expected_pct = round(max(0.0, min(1.0, elapsed_days / total_days)) * 100, 1) if total_days > 0 else 0.0
+    else:
+        expected_pct = 0.0
+
+    diff = coverage_pct - expected_pct
+    if diff >= 10:
+        pace_status = "Ahead"
+    elif diff <= -10:
+        pace_status = "Behind"
+    else:
+        pace_status = "On Track"
+
+    return {
+        "topics_total": topics_total,
+        "topics_covered": topics_covered,
+        "topics_in_progress": topics_in_progress,
+        "coverage_pct": coverage_pct,
+        "total_topics": topics_total,
+        "completed_topics": topics_covered,
+        "coverage_percentage": coverage_pct,
+        "expected_pct": expected_pct,
+        "pace_status": pace_status,
+    }
+
+
+class CourseOfferingCoverageSerializer(serializers.ModelSerializer):
+    offering_id = serializers.IntegerField(source="id", read_only=True)
+    course_code = serializers.CharField(source="course.course_code", read_only=True, default="")
+    course_name = serializers.CharField(source="course.course_name", read_only=True, default="")
+    semester = serializers.SerializerMethodField()
+    term_name = serializers.SerializerMethodField()
+    batch_name = serializers.CharField(source="batch.name", read_only=True, default=None)
+    section_name = serializers.CharField(source="section.name", read_only=True, default=None)
+    faculty_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CourseOffering
+        fields = [
+            "id",
+            "offering_id",
+            "course_id",
+            "course_code",
+            "course_name",
+            "semester",
+            "term_id",
+            "term_name",
+            "batch_name",
+            "section_name",
+            "faculty_name",
+        ]
+
+    def get_semester(self, obj):
+        course = getattr(obj, "course", None)
+        if course and course.semester_number is not None:
+            return f"Semester {course.semester_number}"
+        return str(obj.term) if obj.term_id else None
+
+    def get_term_name(self, obj):
+        return str(obj.term) if obj.term_id else None
+
+    def get_faculty_name(self, obj):
+        if not obj.faculty_id:
+            return None
+        return obj.faculty.get_full_name() or obj.faculty.username
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if self.context.get("include_pace", True):
+            data.update(compute_offering_pace(instance))
+        return data

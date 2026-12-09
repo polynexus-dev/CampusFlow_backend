@@ -9,6 +9,11 @@ from .views import (
     CurriculumProgramOutcomeViewSet,
     CurriculumProgramViewSet,
     CurriculumUnitViewSet,
+    HODOfferingCoverageListView,
+    MyOfferingsForCoverageView,
+    OfferingCoverageChecklistView,
+    SyllabusTrackerTopicsView,
+    SyllabusTrackerUpdateView,
 )
 
 urlpatterns = [
@@ -28,4 +33,11 @@ urlpatterns = [
     path("curriculum/co-po-mappings/", CurriculumCOPOMappingViewSet.as_view({"get": "list", "post": "create"}), name="curriculum-copo-list"),
     path("curriculum/co-po-mappings/<int:pk>/", CurriculumCOPOMappingViewSet.as_view({"get": "retrieve", "put": "update", "patch": "partial_update", "delete": "destroy"}), name="curriculum-copo-detail"),
     path("curriculum/course-po-summary/", CurriculumCoursePOSummaryView.as_view(), name="curriculum-course-po-summary"),
+    
+    # Syllabus Tracker & Coverage
+    path("syllabus-coverage/my-offerings/", MyOfferingsForCoverageView.as_view(), name="syllabus-coverage-my-offerings"),
+    path("syllabus-coverage/offerings/<int:offering_id>/", OfferingCoverageChecklistView.as_view(), name="syllabus-coverage-checklist"),
+    path("syllabus-coverage/department-offerings/", HODOfferingCoverageListView.as_view(), name="syllabus-coverage-department"),
+    path("syllabus-tracker/", SyllabusTrackerTopicsView.as_view(), name="syllabus-tracker-topics"),
+    path("syllabus-tracker/update/", SyllabusTrackerUpdateView.as_view(), name="syllabus-tracker-update"),
 ]
